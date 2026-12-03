@@ -104,7 +104,7 @@ final class CellDeckSharedBridgeTests: XCTestCase {
 
         let decoded = String(decoding: Data(bytes), as: UTF8.self)
         let obj = JsonSanitizer.shared.parseObjectOrNull(raw: decoded)
-        XCTAssertNotNull(obj)
+        XCTAssertNotNil(obj)
         let parsed = ZltProtocol.shared.parseCmd402(obj: obj!)
         XCTAssertEqual(parsed.wanIp, "10.107.105.233")
         XCTAssertEqual(parsed.dhcpClients.count, 1)
