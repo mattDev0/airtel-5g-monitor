@@ -96,18 +96,67 @@ final class CellDeckSharedBridgeTests: XCTestCase {
         XCTAssertEqual(transport.currentMode, "4")
     }
 
-    func testCmd402WithInvalidUtf8BytesParsesCleanly() {
+    func testCmd402WithInvalidUtf8BytesParsesCleanly() async throws {
         // Mirrors live ZLT X17U cmd 402 response containing uninitialized bytes 0xC0 0xF5 0x9C
         var bytes = Array(#"{"success":true,"cmd":402,"lanIp":"192.168.0.1","wan_ip":"10.107.105.233","dhcp_list_info":[{"mac":"1a:1c:9e:1d:f1:c1","ip":"192.168.0.175","hostname":"Pixel-6","interface":"wlan",""#.utf8)
         bytes.append(contentsOf: [0xC0, 0xF5, 0x9C])
         bytes.append(contentsOf: Array(#"q}":""}]}"#.utf8))
+        let decoded402 = String(decoding: Data(bytes), as: UTF8.self)
 
-        let decoded = String(decoding: Data(bytes), as: UTF8.self)
-        let obj = JsonSanitizer.shared.parseObjectOrNull(raw: decoded)
-        XCTAssertNotNil(obj)
-        let parsed = ZltProtocol.shared.parseCmd402(obj: obj!)
-        XCTAssertEqual(parsed.wanIp, "10.107.105.233")
-        XCTAssertEqual(parsed.dhcpClients.count, 1)
-        XCTAssertEqual(parsed.dhcpClients.first?.hostname, "Pixel-6")
+        final class BadUtf8Transport: RouterHttpTransport {
+            let payload402: String
+            init(_ payload402: String) { self.payload402 = payload402 }
+            func post(url: String, body: String, timeoutMs: Int64) async throws -> HttpResponse {
+                guard let data = body.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let cmd = json["cmd"] as? Int else {
+                    return HttpResponse(statusCode: 400, body: "{}")
+                }
+                switch cmd {
+                case 232: return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":232,"buffer":"3","token":"TOK"}"#)
+                case 100: return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":100,"sessionId":"SID1","AUTH":"AUTH"}"#)
+                case 205: return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":205,"RSRP":"-59","RSRP_5G":"-80","currentband":"3+7","currentband_5g":"78","network_type_str":"5G(NSA)","network_operator":"MTN-NG"}"#)
+                case 402: return HttpResponse(statusCode: 200, body: payload402)
+                case 160: return HttpResponse(statusCode: 200, body: #"{"success":false,"cmd":160,"message":"LIMITED_ACCESS"}"#)
+                case 161: return HttpResponse(statusCode: 200, body: "")
+                default: return HttpResponse(statusCode: 200, body: "{\"success\":true,\"cmd\":\(cmd)}")
+                }
+            }
+        }
+
+        let bridge = CellDeckIosBridge(transport: BadUtf8Transport(decoded402), persistence: MockIosPersistence())
+        defer { bridge.dispose() }
+
+        let profile = RouterProfile(
+            id: "1", name: "MTN X17U", host: "192.168.0.1",
+            username: "admin", password: "admin", model: .x17u,
+            deviceSn: "SN123", operatorName: "MTN-NG", iduModel: "ZLT W154R PLUS"
+        )
+        let saveOut = try await bridge.saveAndSelectProfile(profile: profile, verifyLogin: true)
+        XCTAssertTrue(saveOut.ok)
+
+        var lastWanIp = ""
+        let dashExp = expectation(description: "Dashboard receives WAN IP from sanitized cmd 402")
+        let dashSub = bridge.observeDashboard { state in
+            if !state.wanIp.isEmpty && lastWanIp.isEmpty {
+                lastWanIp = state.wanIp
+                dashExp.fulfill()
+            }
+        }
+        defer { dashSub.close() }
+
+        var firstDevice = ""
+        let devExp = expectation(description: "Devices receives Pixel-6 from sanitized cmd 402")
+        let devSub = bridge.observeDevices { list in
+            if let host = list.first?.hostname, firstDevice.isEmpty {
+                firstDevice = host
+                devExp.fulfill()
+            }
+        }
+        defer { devSub.close() }
+
+        await fulfillment(of: [dashExp, devExp], timeout: 3.0)
+        XCTAssertEqual(lastWanIp, "10.107.105.233")
+        XCTAssertEqual(firstDevice, "Pixel-6")
     }
 }
