@@ -50,6 +50,14 @@ class CryptoAndProtocolTest {
         val obj = JsonSanitizer.parseObjectOrNull(raw)
         assertNotNull(obj)
         assertTrue(obj["hostname"].toString().contains("Pixel-6"))
+
+        // Lossy UTF-8 replacement characters in garbage key inside cmd 402 dhcp_list_info
+        val cmd402 = """{"success":true,"cmd":402,"wan_ip":"10.107.105.233","dhcp_list_info":[{"mac":"1a:1c:9e:1d:f1:c1","ip":"192.168.0.175","hostname":"Pixel-6","interface":"wlan","\uFFFD\uFFFDq}":""}]}"""
+        val obj402 = JsonSanitizer.parseObjectOrNull(cmd402)
+        assertNotNull(obj402)
+        val parsed402 = ZltProtocol.parseCmd402(obj402)
+        assertEquals("10.107.105.233", parsed402.wanIp)
+        assertEquals(1, parsed402.dhcpClients.size)
     }
 
     @Test

@@ -95,4 +95,19 @@ final class CellDeckSharedBridgeTests: XCTestCase {
         XCTAssertTrue(modeOut.ok)
         XCTAssertEqual(transport.currentMode, "4")
     }
+
+    func testCmd402WithInvalidUtf8BytesParsesCleanly() {
+        // Mirrors live ZLT X17U cmd 402 response containing uninitialized bytes 0xC0 0xF5 0x9C
+        var bytes = Array(#"{"success":true,"cmd":402,"lanIp":"192.168.0.1","wan_ip":"10.107.105.233","dhcp_list_info":[{"mac":"1a:1c:9e:1d:f1:c1","ip":"192.168.0.175","hostname":"Pixel-6","interface":"wlan",""#.utf8)
+        bytes.append(contentsOf: [0xC0, 0xF5, 0x9C])
+        bytes.append(contentsOf: Array(#"q}":""}]}"#.utf8))
+
+        let decoded = String(decoding: Data(bytes), as: UTF8.self)
+        let obj = JsonSanitizer.shared.parseObjectOrNull(raw: decoded)
+        XCTAssertNotNull(obj)
+        let parsed = ZltProtocol.shared.parseCmd402(obj: obj!)
+        XCTAssertEqual(parsed.wanIp, "10.107.105.233")
+        XCTAssertEqual(parsed.dhcpClients.count, 1)
+        XCTAssertEqual(parsed.dhcpClients.first?.hostname, "Pixel-6")
+    }
 }

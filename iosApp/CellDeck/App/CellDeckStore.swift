@@ -27,8 +27,8 @@ final class CellDeckStore: ObservableObject {
     @Published var status: ConnectionStatus = .needsSetup
     @Published var statusMessage: String?
     @Published var capabilities = RouterCapabilities(
-        bandLockSupported: true,
-        cellLockSupported: true,
+        bandLockSupported: false,
+        cellLockSupported: false,
         smsSupported: true,
         bandLockProbed: false,
         cellLockProbed: false

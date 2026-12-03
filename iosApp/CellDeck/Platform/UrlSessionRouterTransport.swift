@@ -27,7 +27,9 @@ final class UrlSessionRouterTransport: RouterHttpTransport {
 
         let (data, response) = try await session.data(for: request)
         let statusCode = Int32((response as? HTTPURLResponse)?.statusCode ?? 0)
-        let responseBody = String(data: data, encoding: .utf8) ?? ""
+        // ZLT firmware (e.g. cmd 402 dhcp_list_info) can emit invalid UTF-8 bytes inside JSON keys;
+        // String(decoding:as:) replaces malformed sequences with U+FFFD instead of dropping the body.
+        let responseBody = String(decoding: data, as: UTF8.self)
         return HttpResponse(statusCode: statusCode, body: responseBody)
     }
 }

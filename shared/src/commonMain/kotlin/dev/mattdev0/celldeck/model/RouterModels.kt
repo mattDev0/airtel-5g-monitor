@@ -34,8 +34,8 @@ data class RouterProbeResult(
 
 @Serializable
 data class RouterCapabilities(
-    val bandLockSupported: Boolean = true,
-    val cellLockSupported: Boolean = true,
+    val bandLockSupported: Boolean = false,
+    val cellLockSupported: Boolean = false,
     val smsSupported: Boolean = true,
     val bandLockProbed: Boolean = false,
     val cellLockProbed: Boolean = false,

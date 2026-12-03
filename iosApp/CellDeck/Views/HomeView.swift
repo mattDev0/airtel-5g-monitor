@@ -345,16 +345,17 @@ private struct QuickAccessTile: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(.title3)
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(active ? Color.accentColor : .primary)
-                    .frame(width: 24)
+                    .frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -362,7 +363,8 @@ private struct QuickAccessTile: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(active ? Color.accentColor.opacity(0.16) : Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))

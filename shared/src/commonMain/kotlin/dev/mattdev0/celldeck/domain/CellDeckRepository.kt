@@ -285,7 +285,7 @@ class CellDeckRepository(
         try {
             coroutineScope {
                 val d205 = async { session.getJson(profile, 205) }
-                val d402 = async { session.getJson(profile, 402) }
+                val d402 = async { runCatching { session.getJson(profile, 402) }.getOrNull() }
                 val d207 = async { runCatching { session.getJson(profile, 207) }.getOrNull() }
                 val d18 = async { runCatching { session.getJson(profile, 18) }.getOrNull() }
                 val d218 = async { runCatching { session.getJson(profile, 218) }.getOrNull() }
@@ -294,7 +294,7 @@ class CellDeckRepository(
                 val d225 = async { runCatching { session.getJson(profile, 225) }.getOrNull() }
 
                 val c205 = ZltProtocol.parseCmd205(d205.await())
-                val c402 = ZltProtocol.parseCmd402(d402.await())
+                val c402 = d402.await()?.let { ZltProtocol.parseCmd402(it) }
                 val c207 = d207.await()?.let { ZltProtocol.parseCmd207(it) }
                 val c18 = d18.await()?.let { ZltProtocol.parseCmd18(it) }
                 val c218 = d218.await()
@@ -317,11 +317,15 @@ class CellDeckRepository(
                     flowUlMb = c205.flowUlMb,
                 )
 
-                val mergedClients = ClientMerger.merge(
-                    dhcpClients = c402.dhcpClients,
-                    wifi24Clients = wifi24List,
-                    wifi5Clients = wifi5List,
-                )
+                val mergedClients = if (c402 != null || wifi24List.isNotEmpty() || wifi5List.isNotEmpty()) {
+                    ClientMerger.merge(
+                        dhcpClients = c402?.dhcpClients ?: emptyList(),
+                        wifi24Clients = wifi24List,
+                        wifi5Clients = wifi5List,
+                    )
+                } else {
+                    _devices.value
+                }
                 _devices.value = mergedClients
 
                 val bandWidthParts = listOfNotNull(
@@ -345,10 +349,10 @@ class CellDeckRepository(
                     signalLevel = c205.signalLevel,
                     simPresent = true,
                     mobileDataEnabled = c222 ?: existingDash.mobileDataEnabled,
-                    wanIp = c402.wanIp,
-                    lanIp = c402.lanIp.ifBlank { profile.host },
+                    wanIp = c402?.wanIp ?: existingDash.wanIp,
+                    lanIp = c402?.lanIp?.ifBlank { profile.host } ?: existingDash.lanIp.ifBlank { profile.host },
                     onlineDuration = c205.onlineDuration,
-                    uptimeSeconds = c207?.uptimeSeconds ?: c402.uptimeSeconds,
+                    uptimeSeconds = c207?.uptimeSeconds ?: c402?.uptimeSeconds ?: existingDash.uptimeSeconds,
                     lteBands = c205.lte.band,
                     nrBand = c205.nr.band,
                     totalBandwidthLabel = bandWidthParts.joinToString(" · "),
@@ -361,10 +365,10 @@ class CellDeckRepository(
                     sessionRxBytes = c18?.rxBytes ?: existingDash.sessionRxBytes,
                     sessionTxBytes = c18?.txBytes ?: existingDash.sessionTxBytes,
                     monthlyTotalMb = c205.monthlyTotalMb,
-                    wifi24Enabled = c402.wifi24Enabled,
-                    wifi5Enabled = c402.wifi5Enabled,
-                    wifi24Ssid = c402.ssid24,
-                    wifi5Ssid = c402.ssid5,
+                    wifi24Enabled = c402?.wifi24Enabled ?: existingDash.wifi24Enabled,
+                    wifi5Enabled = c402?.wifi5Enabled ?: existingDash.wifi5Enabled,
+                    wifi24Ssid = c402?.ssid24 ?: existingDash.wifi24Ssid,
+                    wifi5Ssid = c402?.ssid5 ?: existingDash.wifi5Ssid,
                     connectedCount = mergedClients.size,
                     temperatureC = c207?.temperatureC ?: existingDash.temperatureC,
                     cpuPercent = c207?.cpuPercent ?: existingDash.cpuPercent,
