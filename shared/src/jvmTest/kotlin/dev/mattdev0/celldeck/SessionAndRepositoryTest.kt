@@ -7,6 +7,7 @@ import dev.mattdev0.celldeck.domain.ProfilePersistence
 import dev.mattdev0.celldeck.domain.RouterIdentityProbe
 import dev.mattdev0.celldeck.domain.RouterSession
 import dev.mattdev0.celldeck.domain.SpeedEstimator
+import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProfile
@@ -16,11 +17,14 @@ import dev.mattdev0.celldeck.net.RouterAuthException
 import dev.mattdev0.celldeck.net.RouterHttpTransport
 import dev.mattdev0.celldeck.net.intOrNull
 import dev.mattdev0.celldeck.net.str
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -259,7 +263,7 @@ class SessionAndRepositoryTest {
     }
 
     @Test
-    fun networkModesAndIosBridgeWorkEndToEnd() = runTest {
+    fun networkModesAndIosBridgeWorkEndToEnd() = runBlocking {
         assertEquals(listOf("E", "C", "4", "6"), NetworkModes.optionsFor(RouterModel.X17U).map { it.code })
         assertEquals(listOf("1E", "C", "10", "4", "6"), NetworkModes.optionsFor(RouterModel.X20).map { it.code })
 
@@ -279,9 +283,13 @@ class SessionAndRepositoryTest {
         bridge.initialize()
         bridge.refreshHome()
 
-        var latestDash = dev.mattdev0.celldeck.model.DashboardState()
-        val sub = bridge.observeDashboard { latestDash = it }
-        kotlinx.coroutines.delay(50)
+        val dashDeferred = CompletableDeferred<DashboardState>()
+        val sub = bridge.observeDashboard { state ->
+            if (state.networkModeCode.isNotEmpty() && !dashDeferred.isCompleted) {
+                dashDeferred.complete(state)
+            }
+        }
+        val latestDash = withTimeout(3_000L) { dashDeferred.await() }
         assertEquals("C", latestDash.networkModeCode)
         assertEquals("5G NSA Only", latestDash.networkModeLabel)
 
