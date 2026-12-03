@@ -202,100 +202,6 @@ public struct WifiQrSheet: View {
     }
 }
 
-public struct GuestWifiSheet: View {
-    @ObservedObject public var viewModel: SettingsHubViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var band: WifiBand = .band24g
-    @State private var enabled = false
-    @State private var ssid = ""
-    @State private var key = ""
-    @State private var authType = "2"
-    @State private var broadcast = true
-    @State private var wmm = true
-
-    public init(viewModel: SettingsHubViewModel) {
-        self.viewModel = viewModel
-    }
-
-    public var body: some View {
-        let cfg = (band == .band24g) ? viewModel.guestWifi.band24g : viewModel.guestWifi.band5g
-        NavigationStack {
-            Form {
-                if let err = viewModel.sheetError {
-                    Section { Text(err).font(.caption).foregroundStyle(AirtelTheme.error) }
-                }
-
-                Section {
-                    Picker("Band", selection: $band) {
-                        Text("2.4 GHz").tag(WifiBand.band24g)
-                        Text("5 GHz").tag(WifiBand.band5g)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if !cfg.mainWifiOpen {
-                    Section {
-                        Text("Main \(band.label) Wi-Fi radio is turned off; enable it before configuring Guest Wi-Fi.")
-                            .font(.caption)
-                            .foregroundStyle(AirtelTheme.warning)
-                    }
-                }
-
-                Section("Guest Network (\(band.label))") {
-                    Toggle("Enable Guest Wi-Fi", isOn: $enabled).tint(AirtelTheme.accent)
-                    TextField("Guest SSID", text: $ssid)
-                    Picker("Security", selection: $authType) {
-                        Text("Open").tag("0")
-                        Text("WPA2-PSK").tag("2")
-                        Text("WPA/WPA2").tag("3")
-                    }
-                    if authType != "0" {
-                        TextField("Password", text: $key)
-                    }
-                    Toggle("Broadcast SSID", isOn: $broadcast).tint(AirtelTheme.accent)
-                    Toggle("WMM QoS", isOn: $wmm).tint(AirtelTheme.accent)
-                }
-            }
-            .navigationTitle("Guest Wi-Fi")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") {
-                        let next = GuestWifiBandConfig(
-                            wifiOpen: enabled,
-                            ssid: ssid,
-                            key: key,
-                            authenticationType: authType,
-                            encryption: cfg.encryption,
-                            broadcast: broadcast,
-                            wmm: wmm,
-                            mainWifiOpen: cfg.mainWifiOpen,
-                            customPort: cfg.customPort
-                        )
-                        viewModel.saveGuestWifi(band: band, config: next)
-                    }
-                    .disabled(viewModel.sheetSaving || !cfg.mainWifiOpen)
-                }
-            }
-            .onAppear { loadBand() }
-            .onChange(of: band) { _ in loadBand() }
-            .onChange(of: viewModel.guestWifi) { _ in loadBand() }
-        }
-    }
-
-    private func loadBand() {
-        let c = (band == .band24g) ? viewModel.guestWifi.band24g : viewModel.guestWifi.band5g
-        enabled = c.wifiOpen
-        ssid = c.ssid
-        key = c.key
-        authType = c.authenticationType
-        broadcast = c.broadcast
-        wmm = c.wmm
-    }
-}
-
 public struct WifiAdvancedSheet: View {
     @ObservedObject public var viewModel: SettingsHubViewModel
     @Environment(\.dismiss) private var dismiss
@@ -314,6 +220,8 @@ public struct WifiAdvancedSheet: View {
 
     public var body: some View {
         let cfg = (band == .band24g) ? viewModel.adv24g : viewModel.adv5g
+        let allow160 = band == .band5g && dfsSwitch && viewModel.routerModel.supports160Mhz5g
+
         NavigationStack {
             Form {
                 if let err = viewModel.sheetError {
@@ -330,6 +238,12 @@ public struct WifiAdvancedSheet: View {
 
                 if let cfg {
                     Section("Radio Parameters") {
+                        HStack {
+                            Text("Wi-Fi Mode")
+                            Spacer()
+                            Text(Self.workModeLabel(cfg.workMode, band: band))
+                                .foregroundStyle(.secondary)
+                        }
                         TextField("Channel (0 = Auto)", text: $channel)
                             .keyboardType(.numberPad)
                         Picker("Channel Bandwidth", selection: $bandWidth) {
@@ -338,12 +252,15 @@ public struct WifiAdvancedSheet: View {
                             Text("40 MHz").tag("2")
                             if band == .band5g {
                                 Text("80 MHz").tag("3")
-                                if dfsSwitch { Text("160 MHz (DFS)").tag("4") }
+                                if allow160 { Text("160 MHz (DFS)").tag("4") }
                             }
                         }
                         if band == .band5g {
                             Toggle("Enable 5 GHz DFS Channels", isOn: $dfsSwitch)
                                 .tint(AirtelTheme.accent)
+                                .onChange(of: dfsSwitch) { enabled in
+                                    if !enabled && bandWidth == "4" { bandWidth = "3" }
+                                }
                         }
                         Stepper("Max Stations: \(maxNum) (max \(cfg.maxNumLimit))", value: $maxNum, in: 1...max(1, cfg.maxNumLimit))
                             .disabled(cfg.clientStaReadOnly)
@@ -390,11 +307,30 @@ public struct WifiAdvancedSheet: View {
     private func seedBand() {
         guard let c = (band == .band24g ? viewModel.adv24g : viewModel.adv5g) else { return }
         channel = c.channel
-        bandWidth = c.bandWidth
+        if band == .band5g && c.bandWidth == "4" && (!c.dfsSwitch || !viewModel.routerModel.supports160Mhz5g) {
+            bandWidth = "3"
+        } else {
+            bandWidth = c.bandWidth
+        }
         txPower = c.txPower
         maxNum = c.maxNum
         apIsolate = c.apIsolate
         dfsSwitch = c.dfsSwitch
+    }
+
+    public static func workModeLabel(_ code: String, band: WifiBand) -> String {
+        switch code.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "0": return band == .band5g ? "802.11a/n/ac" : "802.11b/g/n"
+        case "1": return band == .band5g ? "802.11a/n/ac/ax (Wi-Fi 6)" : "802.11b/g"
+        case "2": return band == .band5g ? "802.11a/n" : "802.11n Only"
+        case "3": return band == .band5g ? "802.11ac" : "802.11b/g/n/ax (Wi-Fi 6)"
+        case "4": return band == .band5g ? "802.11ac/ax" : "802.11g/n"
+        case "6": return "802.11n/ac/ax (Wi-Fi 6)"
+        case "16": return "802.11b/g/n/ax (Wi-Fi 6)"
+        case "17": return "802.11a/n/ac/ax (Wi-Fi 6)"
+        case "18": return "802.11ax (Wi-Fi 6 Only)"
+        default: return code.isEmpty ? "Auto" : "Mode \(code)"
+        }
     }
 }
 
@@ -435,132 +371,5 @@ public struct WifiPower411Sheet: View {
                 if let p = viewModel.power411 { selectedLevel = p.txPower24g }
             }
         }
-    }
-}
-
-public struct WifiWpsSheet: View {
-    @ObservedObject public var viewModel: SettingsHubViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var band: WifiBand = .band24g
-    @State private var clientPin = ""
-
-    public init(viewModel: SettingsHubViewModel) {
-        self.viewModel = viewModel
-    }
-
-    public var body: some View {
-        let status = (band == .band24g) ? viewModel.wps.band24g : viewModel.wps.band5g
-        NavigationStack {
-            Form {
-                if let err = viewModel.sheetError {
-                    Section { Text(err).font(.caption).foregroundStyle(AirtelTheme.error) }
-                }
-                Section {
-                    Picker("Band", selection: $band) {
-                        Text("2.4 GHz").tag(WifiBand.band24g)
-                        Text("5 GHz").tag(WifiBand.band5g)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                Section("WPS Control") {
-                    Toggle("Enable WPS (\(band.label))", isOn: Binding(
-                        get: { status.enabled },
-                        set: { viewModel.setWpsEnabled(band: band, enabled: $0) }
-                    ))
-                    .tint(AirtelTheme.accent)
-                    .disabled(viewModel.sheetSaving)
-                }
-                if status.enabled {
-                    Section("Push Button (PBC)") {
-                        Button("Start WPS Push-Button Pairing (2 min)") {
-                            viewModel.triggerWpsPbc(band: band)
-                        }
-                        .disabled(viewModel.sheetSaving)
-                    }
-                    Section("Client PIN") {
-                        TextField("8-digit client WPS PIN", text: $clientPin)
-                            .keyboardType(.numberPad)
-                        Button("Connect with Client PIN") {
-                            viewModel.submitWpsPin(band: band, pin: clientPin)
-                        }
-                        .disabled(viewModel.sheetSaving)
-                    }
-                    Section("Router PIN") {
-                        if let pin = viewModel.randomWpsPin {
-                            Text("Active Router PIN: \(pin)")
-                                .font(.headline.monospacedDigit())
-                        }
-                        Button("Generate 2-Min Router PIN") {
-                            viewModel.generateRandomWpsPin(band: band)
-                        }
-                        .disabled(viewModel.sheetSaving)
-                    }
-                }
-            }
-            .navigationTitle("WPS Pairing")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
-            }
-        }
-    }
-}
-
-public struct WifiScheduleSheet: View {
-    @ObservedObject public var viewModel: SettingsHubViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var enabled = false
-    @State private var onTime = Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: Date()) ?? Date()
-    @State private var offTime = Calendar.current.date(bySettingHour: 23, minute: 0, second: 0, of: Date()) ?? Date()
-
-    public init(viewModel: SettingsHubViewModel) {
-        self.viewModel = viewModel
-    }
-
-    public var body: some View {
-        NavigationStack {
-            Form {
-                if let err = viewModel.sheetError {
-                    Section { Text(err).font(.caption).foregroundStyle(AirtelTheme.error) }
-                }
-                Section("Daily Wi-Fi Schedule") {
-                    Toggle("Enable Wi-Fi Schedule", isOn: $enabled).tint(AirtelTheme.accent)
-                    if enabled {
-                        DatePicker("Turn Wi-Fi On", selection: $onTime, displayedComponents: .hourAndMinute)
-                        DatePicker("Turn Wi-Fi Off", selection: $offTime, displayedComponents: .hourAndMinute)
-                    }
-                }
-            }
-            .navigationTitle("Wi-Fi Schedule")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") {
-                        let cal = Calendar.current
-                        let cfg = WifiScheduleConfig(
-                            enabled: enabled,
-                            onHour: cal.component(.hour, from: onTime),
-                            onMinute: cal.component(.minute, from: onTime),
-                            offHour: cal.component(.hour, from: offTime),
-                            offMinute: cal.component(.minute, from: offTime)
-                        )
-                        viewModel.saveWifiSchedule(cfg)
-                    }
-                    .disabled(viewModel.sheetSaving)
-                }
-            }
-            .onAppear { seed() }
-            .onChange(of: viewModel.wifiSchedule) { _ in seed() }
-        }
-    }
-
-    private func seed() {
-        let s = viewModel.wifiSchedule
-        enabled = s.enabled
-        onTime = Calendar.current.date(bySettingHour: s.onHour, minute: s.onMinute, second: 0, of: Date()) ?? onTime
-        offTime = Calendar.current.date(bySettingHour: s.offHour, minute: s.offMinute, second: 0, of: Date()) ?? offTime
     }
 }

@@ -54,6 +54,11 @@ public final class SignalRepository: ObservableObject {
         self.writer = writer
     }
 
+    public func reset() {
+        lockSettings = nil
+        neighborCells = []
+    }
+
     @discardableResult
     public func loadLocks() async -> RouterResult<LockSettings> {
         let res161 = await session.execute(cmd: 161, method: "GET")

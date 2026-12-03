@@ -16,7 +16,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         env.transport.on(18) { _ in ["success": true, "rxBytes": "1000", "txBytes": "500"] }
         env.transport.on(401) { _ in ["success": true, "network_type_str": "4G+", "signal_lvl": 4] }
         env.transport.on(113) { _ in ["success": true, "sim_status": "1", "current_card_type": "USIM"] }
-        env.transport.on(134) { _ in ["success": true, "lock_pin_switch": "0", "pin_left_times": "3", "puk_left_times": "10"] }
         env.transport.on(205) { _ in RouterFixtures.json205Ca() }
         env.transport.on(223) { _ in RouterFixtures.json223() }
         env.transport.on(224) { _ in ["success": true, "wlan24g_wifi_info": []] }
@@ -35,7 +34,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         env.transport.on(211) { _ in RouterFixtures.wifiRecord(cmd: 211, on: false) }
         env.transport.on(3) { _ in RouterFixtures.json3() }
         env.transport.onText(17, method: "GET") { _ in "2026-11-15 10:00:00 [info] Boot complete\n" }
-        env.transport.on(484, method: "GET") { _ in ["success": true, "check_result": "ok"] }
 
         // Feature flags, Status, Polling
         let flagsRepo = FeatureFlagRepository(session: env.session)
@@ -49,18 +47,14 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         let wifiRepo = WifiRepository(session: env.session, writer: env.writer)
         _ = await wifiRepo.loadWifiConfig()
         _ = await wifiRepo.loadWifiBandDetails()
-        _ = await wifiRepo.loadGuestWifi()
         _ = await wifiRepo.loadWifiAdvanced(band: .band24g)
         _ = await wifiRepo.loadWifiAdvanced(band: .band5g)
         _ = await wifiRepo.loadWifiPower411()
-        _ = await wifiRepo.loadWpsStatus()
-        _ = await wifiRepo.loadWifiSchedule()
         _ = await wifiRepo.setWifiEnabled(band: .band24g, enabled: false) // blocked because 5G is off
         _ = await wifiRepo.saveWifiBandConfig(band: .band24g, ssid: "", key: "123", authenticationType: "2", visibleBroadcast: true)
         _ = await wifiRepo.saveWifiPower411("999")
-        _ = await wifiRepo.submitWpsPin(band: .band24g, pin: "12345678")
 
-        // LAN & SIM reads + invalid writes
+        // LAN reads + invalid writes
         let lanRepo = LanRepository(session: env.session, writer: env.writer)
         _ = await lanRepo.loadLanConfig()
         _ = await lanRepo.loadStaticLeases()
@@ -71,16 +65,10 @@ final class SafetyGuardNeverCallTests: XCTestCase {
             primaryDns: "", secondaryDns: ""
         )
 
-        let simRepo = SimRepository(session: env.session, writer: env.writer)
-        _ = await simRepo.loadStatus()
-        _ = await simRepo.verifyPin("1")
-        _ = await simRepo.unlockWithPuk(puk: "1", newPin: "2")
-
         // Mobile & Signal reads + invalid writes
         let mobileRepo = MobileRepository(session: env.session, writer: env.writer)
         _ = await mobileRepo.loadTrafficLimit()
         _ = await mobileRepo.loadMobileAdvanced()
-        _ = await mobileRepo.loadApnConfig()
         _ = await mobileRepo.setNetworkMode("4", flags: RouterFeatureFlags(lockPlmnFlag: true))
 
         let signalRepo = SignalRepository(session: env.session, writer: env.writer)
@@ -99,15 +87,10 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         let ussdRepo = UssdRepository(session: env.session, writer: env.writer)
         _ = await ussdRepo.send(input: "")
 
-        // Security & Parental reads + invalid writes
+        // Security reads + invalid writes
         let secRepo = SecurityRepository(session: env.session, writer: env.writer)
-        _ = await secRepo.loadAll()
-        _ = await secRepo.saveDmz(enabled: true, ip: "bad")
-        _ = await secRepo.saveTrustedIps(enabled: true, ips: ["bad"])
-
-        let pcRepo = ParentalControlRepository(session: env.session, writer: env.writer)
-        _ = await pcRepo.loadAll()
-        _ = await pcRepo.saveTimeRules([ParentalTimeRule(mac: "bad", startTime: "08:00", endTime: "09:00")])
+        _ = await secRepo.loadMacFilters()
+        _ = await secRepo.saveMacFilters([MacFilterRule(mac: "not-a-mac")])
 
         // System reads + invalid writes
         let sysRepo = SystemRepository(session: env.session, writer: env.writer, preferences: env.preferences)
@@ -115,10 +98,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         _ = await sysRepo.loadSystemLogs()
         _ = await sysRepo.loadLogSettings()
         _ = await sysRepo.loadScheduledReboot()
-        _ = await sysRepo.loadTimeConfig()
-        _ = await sysRepo.loadWanLinkDetect()
-        _ = await sysRepo.runSelfCheck()
-        _ = await sysRepo.changeAdminPassword(oldPassword: "", newPassword: "123", confirmPassword: "123")
         _ = await sysRepo.startNetworkTool(mode: .ping, target: "")
 
         let sentCmds = Set(env.transport.cmdsSent())
@@ -128,58 +107,33 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         )
     }
 
-    func testExplicitRebootCmd99RunsOnceAllowsEmptyReplyResetsSessionAndNeverRetries() async {
+    func testExplicitRebootCmd6UsesFreshTokenRunsOnceAllowsEmptyReplyResetsSessionAndNeverRetries() async throws {
         let env = makeTestEnv()
         defer { env.cleanup() }
 
         let repo = SystemRepository(session: env.session, writer: env.writer, preferences: env.preferences)
 
-        // Network error during reboot must NEVER retry cmd 99.
-        env.transport.onError(99, method: "POST", message: "reboot cut connection")
+        // Network error during reboot must NEVER retry cmd 6.
+        env.transport.onError(6, method: "POST", message: "reboot cut connection")
         let errRes = await repo.rebootRouter()
         guard case .unreachable = errRes else {
             return XCTFail("Expected .unreachable when reboot socket drops, got \(errRes)")
         }
-        XCTAssertEqual(env.transport.sent(99, method: "POST").count, 1)
-        XCTAssertEqual(env.transport.sent(233, method: "GET").count, 0)
+        XCTAssertEqual(env.transport.sent(6, method: "POST").count, 1)
+        XCTAssertEqual(env.transport.sent(233, method: "GET").count, 1)
 
-        // Empty reply succeeds once, fetches no 233 token, and resets session so next request logs in again.
+        // Empty reply succeeds once, sends rebootType: 1 with fresh token, and resets session.
         env.transport.clearRequests()
-        env.transport.onText(99, method: "POST") { _ in "" }
+        env.transport.onText(6, method: "POST") { _ in "" }
         let okRes = await repo.rebootRouter()
         XCTAssertTrue(okRes.isOk)
-        XCTAssertEqual(env.transport.sent(99, method: "POST").count, 1)
-        XCTAssertEqual(env.transport.sent(233, method: "GET").count, 0)
+        let p6 = try XCTUnwrap(env.transport.sent(6, method: "POST").first)
+        assertPayloadKeys(p6, exactDataKeys: ["rebootType"], requireToken: true)
+        XCTAssertEqual(p6.payload["rebootType"] as? Int, 1)
+        XCTAssertEqual(env.transport.sent(233, method: "GET").count, 1)
 
         let loginsBefore = env.transport.sent(100, method: "POST").count
-        _ = await repo.runSelfCheck()
-        XCTAssertEqual(env.transport.sent(100, method: "POST").count, loginsBefore + 1)
-    }
-
-    func testExplicitFactoryResetCmd112RunsOnceAllowsEmptyReplyResetsSessionAndNeverRetries() async {
-        let env = makeTestEnv()
-        defer { env.cleanup() }
-
-        let repo = SystemRepository(session: env.session, writer: env.writer, preferences: env.preferences)
-
-        // Network error must never retry cmd 112.
-        env.transport.onError(112, method: "POST", message: "resetting nvram")
-        let errRes = await repo.factoryReset()
-        guard case .unreachable = errRes else {
-            return XCTFail("Expected .unreachable on factory reset network error, got \(errRes)")
-        }
-        XCTAssertEqual(env.transport.sent(112, method: "POST").count, 1)
-
-        // Empty reply succeeds once and clears session.
-        env.transport.clearRequests()
-        env.transport.onText(112, method: "POST") { _ in "" }
-        let okRes = await repo.factoryReset()
-        XCTAssertTrue(okRes.isOk)
-        XCTAssertEqual(env.transport.sent(112, method: "POST").count, 1)
-        XCTAssertEqual(env.transport.sent(233, method: "GET").count, 0)
-
-        let loginsBefore = env.transport.sent(100, method: "POST").count
-        _ = await repo.runSelfCheck()
+        _ = await repo.loadScheduledReboot()
         XCTAssertEqual(env.transport.sent(100, method: "POST").count, loginsBefore + 1)
     }
 
@@ -214,7 +168,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
             notifyUnreachable: false
         )
 
-        // Disabled unreachable suppresses alerts even after multiple failures.
         let d1 = AlertEvaluator.evaluate(previous: MonitorState(), config: disabledCfg, observation: .pollFailure)
         let d2 = AlertEvaluator.evaluate(previous: d1.nextState, config: disabledCfg, observation: .pollFailure)
         XCTAssertTrue(d2.alerts.isEmpty)
@@ -227,7 +180,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
             notifyUnreachable: true
         )
 
-        // Reachability requires 2 failures, avoids duplicate alerts, and recovers once.
         let f1 = AlertEvaluator.evaluate(previous: MonitorState(), config: enabledCfg, observation: .pollFailure)
         XCTAssertTrue(f1.alerts.isEmpty)
         let f2 = AlertEvaluator.evaluate(previous: f1.nextState, config: enabledCfg, observation: .pollFailure)
@@ -249,7 +201,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         XCTAssertEqual(rec.alerts, [.routerRecovered, .quotaWarning(usedPercent: 82, thresholdPercent: 80)])
         XCTAssertEqual(rec.nextState.knownDeviceMacs, ["AA:BB:CC:11:22:33"])
 
-        // Same cycle deduplicates quota; SMS decrease doesn't fire; new MAC fires once.
         let next = AlertEvaluator.evaluate(
             previous: rec.nextState,
             config: enabledCfg,
@@ -263,7 +214,6 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         )
         XCTAssertEqual(next.alerts, [.newDevices(macs: ["DD:EE:FF:00:00:01"])])
 
-        // New billing cycle resets quota warning deduplication; higher SMS fires delta.
         let newCycle = AlertEvaluator.evaluate(
             previous: next.nextState,
             config: enabledCfg,
@@ -296,18 +246,15 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         )
         defer { coordinator.shutdown() }
 
-        // Starts paused/backgrounded -> no ticks yet.
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertTrue(normalTicks.isEmpty)
 
-        // Moving to foreground runs an immediate initial normal tick.
         coordinator.onForegroundChanged(true)
         for _ in 0..<20 where normalTicks.isEmpty {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         XCTAssertGreaterThanOrEqual(normalTicks.count, 1)
 
-        // Triggering immediate slow refresh marks next normal tick as forceSlow = true.
         let beforeImmediate = normalTicks.count
         coordinator.triggerImmediateRefresh(includeSlow: true)
         for _ in 0..<20 where normalTicks.count == beforeImmediate {
@@ -315,16 +262,14 @@ final class SafetyGuardNeverCallTests: XCTestCase {
         }
         XCTAssertEqual(normalTicks.last, true)
 
-        // Switching to alignment mode routes immediate loop tick to onAlignmentTick.
         coordinator.setMode(.alignment)
         for _ in 0..<20 where alignmentCount == 0 {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         XCTAssertGreaterThanOrEqual(alignmentCount, 1)
 
-        // Pausing prevents loop ticks; togglePause toggles paused state cleanly.
         coordinator.setPaused(true)
-        XCTAssertFalse(coordinator.togglePause()) // unpaused -> returns false
-        XCTAssertTrue(coordinator.togglePause()) // paused -> returns true
+        XCTAssertFalse(coordinator.togglePause())
+        XCTAssertTrue(coordinator.togglePause())
     }
 }

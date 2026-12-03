@@ -14,6 +14,12 @@ public final class LanRepository: ObservableObject {
         self.writer = writer
     }
 
+    public func reset() {
+        lanConfig = LanConfig()
+        dnsConfig = DnsConfig()
+        staticLeases = []
+    }
+
     @discardableResult
     public func loadLanConfig() async -> RouterResult<LanConfig> {
         let res = await session.execute(cmd: 3, method: "GET")

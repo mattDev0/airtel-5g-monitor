@@ -372,12 +372,14 @@ public enum RouterParsers {
                 ?? "-",
             operatorName: CodecHelpers.nonBlankStr(net205, "network_operator")
                 ?? CodecHelpers.nonBlankStr(dash401, "network_operator")
-                ?? "Airtel",
+                ?? "-",
             boardType: CodecHelpers.nonBlankStr(deviceInfo207, "board_type")
+                ?? CodecHelpers.nonBlankStr(deviceInfo207, "real_device")
+                ?? CodecHelpers.nonBlankStr(deviceInfo207, "REAL_DEVICE_5G")
                 ?? CodecHelpers.nonBlankStr(dash401, "board_type")
-                ?? "ZLT X17M",
+                ?? "-",
             iduType: CodecHelpers.nonBlankStr(deviceInfo207, "idu_dev_type")
-                ?? "ZLT W304VA PRO",
+                ?? "-",
             nrCqi: CodecHelpers.nonBlankStr(net205, "CQI_5G")
                 ?? CodecHelpers.nonBlankStr(chartRow ?? [:], "nr_cqi")
                 ?? "-",
@@ -423,8 +425,10 @@ public enum RouterParsers {
         wifi24g: [String: Any],
         aliasLookup: (_ identifier: String, _ fallback: String) -> String,
         hasAliasLookup: (_ identifier: String) -> Bool = { _ in false },
-        ouiLookup: OuiVendorLookup = .empty
+        ouiLookup: OuiVendorLookup = .empty,
+        routerHost: String = ""
     ) -> [DeviceItem] {
+        let cleanRouterHost = RouterProfileResolver.cleanHost(routerHost)
         var wifi5Map: [String: [String: Any]] = [:]
         if let list5 = wifi5g["wlan5g_wifi_info"] as? [[String: Any]] {
             for row in list5 {
@@ -452,7 +456,7 @@ public enum RouterParsers {
             if !macLower.isEmpty { seenMacs.insert(macLower) }
 
             let rawHost = CodecHelpers.str(row, "hostname").trimmingCharacters(in: .whitespacesAndNewlines)
-            let hostname = (rawHost.isEmpty || rawHost.caseInsensitiveCompare("NULL") == .orderedSame) ? "Unknown Device" : rawHost
+            let hostname = (rawHost.isEmpty || rawHost == "*" || rawHost.caseInsensitiveCompare("NULL") == .orderedSame) ? "Unknown Device" : rawHost
             let ip = CodecHelpers.str(row, "ip")
             let iface = CodecHelpers.str(row, "interface", fallback: "wlan")
             let expires = CodecHelpers.str(row, "expires")
@@ -491,7 +495,8 @@ public enum RouterParsers {
             let match = ouiLookup.lookup(macUpper)
             let vendorName = match.vendor ?? ""
             let online = determineOnline(isLan: isLan, expires: expires, hasWifiAssoc: wifiRow != nil, rssi: rssi, txRate: txRate, rxRate: rxRate)
-            let devType = inferDeviceType(hostname: hostname, vendor: vendorName, ip: ip)
+            let isRouterHost = !cleanRouterHost.isEmpty && ip == cleanRouterHost
+            let devType: DeviceType = isRouterHost ? .router : inferDeviceType(hostname: hostname, vendor: vendorName, ip: ip)
 
             let identifier = macUpper.isEmpty ? ip : macUpper
             let customAlias = aliasLookup(identifier, hostname)
@@ -512,7 +517,7 @@ public enum RouterParsers {
                 interfaceName: iface,
                 expires: expires,
                 ipv6: ipv6,
-                isRouter: devType == .router,
+                isRouter: isRouterHost || devType == .router,
                 vendor: vendorName,
                 isPrivateMac: match.isPrivateMac,
                 isOnline: online,
@@ -756,11 +761,14 @@ public enum Phase1Parsers {
         net205: [String: Any],
         dash401: [String: Any] = [:],
         traffic337: [String: Any] = [:],
-        date: Date = Date()
+        date: Date = Date(),
+        swapMonthlyDirections: Bool = true
     ) -> MonthlyUsageSummary {
-        // ZLT X17M swaps dl_mon_flow and ul_mon_flow on cmd 337: ul_mon_flow = download, dl_mon_flow = upload.
-        let dlMonthMb = CodecHelpers.doubleVal(CodecHelpers.str(traffic337, "ul_mon_flow")) ?? 0.0
-        let ulMonthMb = CodecHelpers.doubleVal(CodecHelpers.str(traffic337, "dl_mon_flow")) ?? 0.0
+        // ZLT X17M swaps dl_mon_flow and ul_mon_flow on cmd 337; X20 and X17U report them normally.
+        let dlKey = swapMonthlyDirections ? "ul_mon_flow" : "dl_mon_flow"
+        let ulKey = swapMonthlyDirections ? "dl_mon_flow" : "ul_mon_flow"
+        let dlMonthMb = CodecHelpers.doubleVal(CodecHelpers.str(traffic337, dlKey)) ?? 0.0
+        let ulMonthMb = CodecHelpers.doubleVal(CodecHelpers.str(traffic337, ulKey)) ?? 0.0
 
         let monTotal = CodecHelpers.doubleVal(CodecHelpers.str(net205, "mon_total_flow"))
             ?? CodecHelpers.doubleVal(CodecHelpers.str(dash401, "mon_total_flow"))

@@ -5,7 +5,7 @@ import Combine
 public final class SignalViewModel: ObservableObject {
     private let container: AppContainer
     private var cancellables: Set<AnyCancellable> = []
-    private var initialNeighborsLoaded = false
+    private var lastLoadedNeighborsProfileId: String?
     private var alignmentActive = false
     private var lastReadingSnapshot: AlignmentSnapshot?
 
@@ -20,6 +20,7 @@ public final class SignalViewModel: ObservableObject {
     @Published public var showLockEditor = false
     @Published public private(set) var lockLoading = false
     @Published public private(set) var lockSaving = false
+    @Published public private(set) var lockAccessDenied = false
     @Published public var lockMessage: String?
 
     @Published public private(set) var alignmentSoundEnabled = true
@@ -38,6 +39,17 @@ public final class SignalViewModel: ObservableObject {
             .store(in: &cancellables)
         container.signalRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
+            .store(in: &cancellables)
+        container.preferences.$activeProfileId
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.lastLoadedNeighborsProfileId = nil
+                    self?.lockAccessDenied = false
+                    self?.lockMessage = nil
+                }
+            }
             .store(in: &cancellables)
     }
 
@@ -70,8 +82,9 @@ public final class SignalViewModel: ObservableObject {
     }
 
     public func ensureNeighborsLoaded() {
-        guard !initialNeighborsLoaded else { return }
-        initialNeighborsLoaded = true
+        let activeId = container.preferences.activeProfileId
+        guard lastLoadedNeighborsProfileId != activeId else { return }
+        lastLoadedNeighborsProfileId = activeId
         refreshNeighborCells()
     }
 
@@ -105,11 +118,18 @@ public final class SignalViewModel: ObservableObject {
     public func openLockEditor() {
         showLockEditor = true
         lockLoading = true
+        lockAccessDenied = false
         lockMessage = nil
         Task {
             let res = await container.signalRepository.loadLocks()
             lockLoading = false
-            if !res.isOk {
+            switch res {
+            case .ok:
+                lockAccessDenied = false
+            case .limitedAccess:
+                lockAccessDenied = true
+                lockMessage = "Your current router account does not have permission to view or edit band and cell locks."
+            default:
                 lockMessage = res.errorMessage
             }
         }

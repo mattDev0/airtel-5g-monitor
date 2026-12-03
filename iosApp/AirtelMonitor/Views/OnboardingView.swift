@@ -6,9 +6,9 @@ public struct OnboardingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showPassword = false
 
-    public init(container: AppContainer) {
+    public init(container: AppContainer, preferredHost: String? = nil) {
         self.container = container
-        _viewModel = StateObject(wrappedValue: OnboardingViewModel(container: container))
+        _viewModel = StateObject(wrappedValue: OnboardingViewModel(container: container, preferredHost: preferredHost))
     }
 
     public var body: some View {
@@ -19,9 +19,9 @@ public struct OnboardingView: View {
                         Image(systemName: "antenna.radiowaves.left.and.right.circle.fill")
                             .font(.system(size: 56))
                             .foregroundStyle(AirtelTheme.accent)
-                        Text("Airtel Monitor")
+                        Text("5G Router Monitor")
                             .font(.title.weight(.bold))
-                        Text("Configure your ZLT X17M / W304VA PRO admin connection to monitor 5G/4G telemetry, devices, and router tools.")
+                        Text("Connect to your ZLT 5G router (Airtel ZLT X17M, MTN ZLT X20, or MTN ZLT X17U) to monitor 5G/4G telemetry, devices, and router tools.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -57,7 +57,7 @@ public struct OnboardingView: View {
                             Text("Router IP or Host")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            TextField("192.168.1.1", text: Binding(
+                            TextField("192.168.1.1 or 192.168.0.1", text: Binding(
                                 get: { viewModel.routerHost },
                                 set: { viewModel.updateHost($0) }
                             ))
@@ -71,7 +71,7 @@ public struct OnboardingView: View {
                             Text("Admin Username")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            TextField("user", text: Binding(
+                            TextField("admin or user", text: Binding(
                                 get: { viewModel.username },
                                 set: { viewModel.updateUsername($0) }
                             ))
@@ -87,12 +87,12 @@ public struct OnboardingView: View {
                             HStack {
                                 Group {
                                     if showPassword {
-                                        TextField("Enter router admin password", text: Binding(
+                                        TextField("Enter router password", text: Binding(
                                             get: { viewModel.password },
                                             set: { viewModel.updatePassword($0) }
                                         ))
                                     } else {
-                                        SecureField("Enter router admin password", text: Binding(
+                                        SecureField("Enter router password", text: Binding(
                                             get: { viewModel.password },
                                             set: { viewModel.updatePassword($0) }
                                         ))
@@ -113,7 +113,7 @@ public struct OnboardingView: View {
                             }
                         }
 
-                        Text("Passwords are stored exclusively in the encrypted iOS Keychain.")
+                        Text("Passwords are stored per router in the encrypted iOS Keychain.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -133,27 +133,35 @@ public struct OnboardingView: View {
                                     .frame(maxWidth: .infinity)
                             }
                         }
-                        .disabled(viewModel.testStatus.isTesting)
+                        .disabled(viewModel.testStatus.isTesting || viewModel.isSaving)
                         .liquidGlassSmallButton()
 
                         Button {
                             let wasComplete = container.preferences.onboardingCompleted
-                            viewModel.saveAndContinue()
-                            if wasComplete { dismiss() }
+                            viewModel.saveAndContinue {
+                                if wasComplete { dismiss() }
+                            }
                         } label: {
-                            Text("Save & Continue")
-                                .frame(maxWidth: .infinity)
+                            HStack {
+                                if viewModel.isSaving {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(viewModel.isSaving ? "Saving..." : "Save & Continue")
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
+                        .disabled(viewModel.isSaving)
                         .liquidGlassActionButton(tint: AirtelTheme.accent)
 
-                        Button("Skip for Now") {
-                            let wasComplete = container.preferences.onboardingCompleted
-                            viewModel.skipForNow()
-                            if wasComplete { dismiss() }
+                        if !container.preferences.onboardingCompleted {
+                            Button("Skip for Now") {
+                                viewModel.skipForNow()
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
                         }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
                     }
 
                     // Fixed feedback slot below buttons prevents vertical jumping during verification.

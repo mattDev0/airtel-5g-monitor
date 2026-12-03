@@ -7,6 +7,7 @@ public struct SettingsHubView: View {
     public var onNavigate: (AppRoute) -> Void
 
     @StateObject private var viewModel: SettingsHubViewModel
+    @State private var profilePendingDelete: RouterProfile?
     private static let pollOptions: [Double] = [1.0, 2.0, 3.0, 5.0, 10.0]
 
     public init(
@@ -31,10 +32,10 @@ public struct SettingsHubView: View {
 
                 toolsNavigationCard
                 wifiSectionCard
-                mobileAndSimSectionCard
-                lanAndDiagSectionCard
+                cellularAndLanSectionCard
+                routersSectionCard
                 appPreferencesCard
-                connectionCard
+                appVersionFooter
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -63,10 +64,28 @@ public struct SettingsHubView: View {
         .sheet(item: $viewModel.activeSheet) { sheet in
             activeSheetView(sheet)
         }
+        .alert(
+            "Remove Saved Router?",
+            isPresented: Binding(
+                get: { profilePendingDelete != nil },
+                set: { if !$0 { profilePendingDelete = nil } }
+            ),
+            presenting: profilePendingDelete
+        ) { profile in
+            Button("Remove", role: .destructive) {
+                viewModel.deleteProfile(profile.id)
+                profilePendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) {
+                profilePendingDelete = nil
+            }
+        } message: { profile in
+            Text("Removes saved credentials and usage history for \(profile.label) (\(profile.host)).")
+        }
     }
 
     private var toolsNavigationCard: some View {
-        SectionCard(title: "Router Features") {
+        SectionCard(title: "Router Tools") {
             VStack(spacing: 8) {
                 SettingValueRow(
                     title: "Messages & USSD",
@@ -79,23 +98,15 @@ public struct SettingsHubView: View {
                 Divider()
                 SettingValueRow(
                     title: "Data Usage & Quota",
-                    subtitle: "31-day bar history, monthly cap, calibration",
+                    subtitle: "Daily usage history, monthly cap, calibration",
                     icon: "chart.bar.fill"
                 ) {
                     onNavigate(.usage)
                 }
                 Divider()
                 SettingValueRow(
-                    title: "Security & Firewall",
-                    subtitle: "Firewall level, DMZ, port forwards, MAC/IP/URL filters",
-                    icon: "shield.fill"
-                ) {
-                    onNavigate(.security)
-                }
-                Divider()
-                SettingValueRow(
-                    title: "System & Speed Test",
-                    subtitle: "Speed test, self-check, logs, NTP, scheduled reboot",
+                    title: "System & Diagnostics",
+                    subtitle: "Speed test, ping, traceroute, logs, scheduled reboot",
                     icon: "wrench.and.screwdriver.fill"
                 ) {
                     onNavigate(.system)
@@ -144,18 +155,6 @@ public struct SettingsHubView: View {
                 ) {
                     viewModel.openSheet(.wifiQr)
                 }
-
-                if !flags.isLoaded || flags.guestWifi24gAvailable || flags.guestWifi5gAvailable {
-                    Divider()
-                    SettingValueRow(
-                        title: "Guest Wi-Fi",
-                        subtitle: "Separate SSID with optional client isolation",
-                        icon: "person.2.fill"
-                    ) {
-                        viewModel.openSheet(.guestWifi)
-                    }
-                }
-
                 Divider()
                 SettingValueRow(
                     title: "Advanced Wi-Fi Radio",
@@ -175,35 +174,13 @@ public struct SettingsHubView: View {
                         viewModel.openSheet(.wifiPower)
                     }
                 }
-
-                if !flags.isLoaded || flags.wpsAvailable {
-                    Divider()
-                    SettingValueRow(
-                        title: "WPS Pairing",
-                        subtitle: "Push-button PBC, PIN, or random router PIN",
-                        icon: "lock.open.fill"
-                    ) {
-                        viewModel.openSheet(.wifiWps)
-                    }
-                }
-
-                if !flags.isLoaded || flags.wifiScheduleAvailable {
-                    Divider()
-                    SettingValueRow(
-                        title: "Wi-Fi Schedule",
-                        subtitle: "Automatic daily Wi-Fi on/off window",
-                        icon: "calendar.badge.clock"
-                    ) {
-                        viewModel.openSheet(.wifiSchedule)
-                    }
-                }
             }
         }
     }
 
-    private var mobileAndSimSectionCard: some View {
+    private var cellularAndLanSectionCard: some View {
         let flags = viewModel.featureFlags
-        return SectionCard(title: "Cellular & SIM") {
+        return SectionCard(title: "Cellular & LAN") {
             VStack(spacing: 8) {
                 if !flags.isLoaded || flags.networkSetAvailable {
                     SettingValueRow(
@@ -216,33 +193,6 @@ public struct SettingsHubView: View {
                     }
                     Divider()
                 }
-                if !flags.isLoaded || flags.apnAvailable {
-                    SettingValueRow(
-                        title: "APN & Profiles",
-                        subtitle: viewModel.apnConfig.selectType.isEmpty ? "IPv4 / IPv6 & MTU" : "\(viewModel.apnConfig.selectType) · MTU \(viewModel.apnConfig.mtu)",
-                        icon: "network"
-                    ) {
-                        viewModel.openSheet(.apn)
-                    }
-                    Divider()
-                }
-                SettingValueRow(
-                    title: "SIM PIN / PUK",
-                    subtitle: viewModel.simState.pukRequired
-                        ? "PUK unlock required"
-                        : (viewModel.simState.pinRequired ? "SIM PIN required" : (viewModel.simState.pinLockEnabled ? "PIN Lock Enabled" : "Unlocked")),
-                    value: "Tries: \(viewModel.simState.pinAttemptsLeft)",
-                    icon: "simcard.fill"
-                ) {
-                    viewModel.openSheet(.simPin)
-                }
-            }
-        }
-    }
-
-    private var lanAndDiagSectionCard: some View {
-        SectionCard(title: "LAN & Network Diagnostics") {
-            VStack(spacing: 8) {
                 SettingValueRow(
                     title: "LAN & DHCP Server",
                     subtitle: "\(viewModel.lanConfig.lanIp) · DHCP \(viewModel.lanConfig.dhcpEnabled ? "On" : "Off")",
@@ -250,13 +200,82 @@ public struct SettingsHubView: View {
                 ) {
                     viewModel.openSheet(.lanDhcp)
                 }
+            }
+        }
+    }
+
+    private var routersSectionCard: some View {
+        SectionCard(
+            title: "Routers",
+            subtitle: "Switches automatically when you change Wi-Fi"
+        ) {
+            VStack(spacing: 10) {
+                ForEach(viewModel.profiles) { profile in
+                    let isActive = profile.id == viewModel.activeProfileId
+                    HStack(spacing: 10) {
+                        Button {
+                            if isActive {
+                                viewModel.openSheet(.connection)
+                            } else {
+                                viewModel.switchProfile(profile.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: isActive ? "checkmark.circle.fill" : "wifi.router")
+                                    .foregroundStyle(isActive ? AirtelTheme.success : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(profile.label)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        if isActive {
+                                            BadgePill("Active", color: AirtelTheme.success)
+                                        }
+                                    }
+                                    Text("\(profile.host) · \(profile.username)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if !isActive && viewModel.profiles.count > 1 {
+                            Button(role: .destructive) {
+                                profilePendingDelete = profile
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(AirtelTheme.error)
+                                    .padding(6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if profile.id != viewModel.profiles.last?.id {
+                        Divider()
+                    }
+                }
+
                 Divider()
-                SettingValueRow(
-                    title: "Ping & Traceroute",
-                    subtitle: "Run diagnostics directly from the router",
-                    icon: "terminal.fill"
-                ) {
-                    viewModel.openSheet(.diagnosis)
+
+                HStack(spacing: 10) {
+                    Button {
+                        viewModel.openSheet(.connection)
+                    } label: {
+                        Label("Edit Login", systemImage: "key.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .liquidGlassSmallButton()
+
+                    Button {
+                        shellVM.openAddRouter()
+                    } label: {
+                        Label("Add a Router", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .liquidGlassActionButton(tint: AirtelTheme.accent)
                 }
             }
         }
@@ -326,19 +345,14 @@ public struct SettingsHubView: View {
         }
     }
 
-    private var connectionCard: some View {
-        SectionCard(title: "Router Connection") {
-            VStack(spacing: 8) {
-                SettingValueRow(
-                    title: "Router Admin Host",
-                    subtitle: "User: \(viewModel.username)",
-                    value: viewModel.routerHost,
-                    icon: "key.fill"
-                ) {
-                    viewModel.openSheet(.connection)
-                }
-            }
-        }
+    private var appVersionFooter: some View {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.3.1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "16"
+        return Text("5G Router Monitor v\(ver) (\(build))")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -350,26 +364,14 @@ public struct SettingsHubView: View {
             WifiBandEditorSheet(band: .band5g, viewModel: viewModel)
         case .wifiQr:
             WifiQrSheet(viewModel: viewModel)
-        case .guestWifi:
-            GuestWifiSheet(viewModel: viewModel)
         case .wifiAdvanced:
             WifiAdvancedSheet(viewModel: viewModel)
         case .wifiPower:
             WifiPower411Sheet(viewModel: viewModel)
-        case .wifiWps:
-            WifiWpsSheet(viewModel: viewModel)
-        case .wifiSchedule:
-            WifiScheduleSheet(viewModel: viewModel)
         case .mobileNetwork:
             MobileNetworkSheet(viewModel: viewModel)
-        case .apn:
-            ApnSettingsSheet(viewModel: viewModel)
-        case .simPin:
-            SimPinSheet(viewModel: viewModel)
         case .lanDhcp:
             LanDhcpSheet(viewModel: viewModel)
-        case .diagnosis:
-            DiagnosisSheet(viewModel: viewModel)
         case .connection:
             ConnectionEditSheet(viewModel: viewModel)
         }
@@ -393,7 +395,7 @@ private struct ConnectionEditSheet: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Username (default: user)", text: $username)
+                    TextField("Username (admin or user)", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     HStack {

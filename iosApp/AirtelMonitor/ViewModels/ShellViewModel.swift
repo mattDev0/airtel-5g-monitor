@@ -14,9 +14,12 @@ public final class ShellViewModel: ObservableObject {
     @Published public private(set) var isAuthError: Bool = false
     @Published public private(set) var lastErrorMessage: String?
     @Published public private(set) var onboardingCompleted: Bool = true
+    @Published public private(set) var unknownGateway: String?
+    @Published public private(set) var brandTitle: String = "5G Router"
 
     @Published public var showRebootConfirm: Bool = false
     @Published public private(set) var isRebooting: Bool = false
+    @Published public var addRouterHost: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -31,6 +34,12 @@ public final class ShellViewModel: ObservableObject {
         container.preferences.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
             .store(in: &cancellables)
+        container.featureFlagRepository.objectWillChange
+            .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
+            .store(in: &cancellables)
+        container.profileCoordinator.objectWillChange
+            .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
+            .store(in: &cancellables)
     }
 
     private func syncFromContainer() {
@@ -42,6 +51,13 @@ public final class ShellViewModel: ObservableObject {
         pollIntervalSeconds = container.preferences.pollIntervalSeconds
         routerHost = container.preferences.routerHost
         onboardingCompleted = container.preferences.onboardingCompleted
+        unknownGateway = container.profileCoordinator.unknownGateway
+
+        let flagsOp = container.featureFlagRepository.flags.isLoaded
+            ? container.featureFlagRepository.flags.routerOperator
+            : .unknown
+        let op = flagsOp != .unknown ? flagsOp : (container.preferences.activeProfile?.routerOperator ?? .unknown)
+        brandTitle = op.brandTitle
     }
 
     public func togglePause() {
@@ -59,6 +75,14 @@ public final class ShellViewModel: ObservableObject {
     public func setPollInterval(_ seconds: Double) {
         container.preferences.setPollInterval(seconds)
         container.pollingCoordinator.onIntervalChanged()
+    }
+
+    public func dismissUnknownGateway() {
+        container.profileCoordinator.dismissUnknownGateway()
+    }
+
+    public func openAddRouter(preferredHost: String? = nil) {
+        addRouterHost = preferredHost ?? ""
     }
 
     public func confirmReboot() {

@@ -4,14 +4,24 @@ import Foundation
 public final class MobileRepository: ObservableObject {
     private let session: RouterSession
     private let writer: SettingsWriter
+    private let routerModelProvider: () -> RouterModel
 
     @Published public private(set) var trafficLimit: TrafficLimitSettings?
     @Published public private(set) var mobileAdvanced = MobileAdvancedConfig()
-    @Published public private(set) var apnConfig = ApnConfigSnapshot()
 
-    public init(session: RouterSession, writer: SettingsWriter) {
+    public init(
+        session: RouterSession,
+        writer: SettingsWriter,
+        routerModelProvider: @escaping () -> RouterModel = { .unknown }
+    ) {
         self.session = session
         self.writer = writer
+        self.routerModelProvider = routerModelProvider
+    }
+
+    public func reset() {
+        trafficLimit = nil
+        mobileAdvanced = MobileAdvancedConfig()
     }
 
     public func setMobileDataEnabled(_ enabled: Bool) async -> RouterResult<Unit> {
@@ -52,7 +62,7 @@ public final class MobileRepository: ObservableObject {
     public func loadTrafficLimit() async -> RouterResult<TrafficLimitSettings> {
         let res = await session.execute(cmd: 337, method: "GET")
         guard case .ok(let json) = res else { return res.castFailure() }
-        let parsed = Self.parseTrafficLimit(json)
+        let parsed = Self.parseTrafficLimit(json, swapDirections: routerModelProvider().swapsMonthlyDirections)
         self.trafficLimit = parsed
         return .ok(parsed)
     }
@@ -66,6 +76,7 @@ public final class MobileRepository: ObservableObject {
         guard (1...28).contains(startDate) else {
             return .badResponse(message: "Billing start day must be 1–28", rawBody: "")
         }
+        let swap = routerModelProvider().swapsMonthlyDirections
         let unitLabel = Self.normalizeUnitCode(unitCode)
         let res = await writer.write(
             WriteSpec<TrafficLimitSettings>(
@@ -80,10 +91,10 @@ public final class MobileRepository: ObservableObject {
                     ]
                 },
                 verify: { rb in
-                    let parsed = Self.parseTrafficLimit(rb)
+                    let parsed = Self.parseTrafficLimit(rb, swapDirections: swap)
                     return parsed.limitEnabled == enabled && parsed.startDate == startDate
                 },
-                parseResult: { Self.parseTrafficLimit($0) },
+                parseResult: { Self.parseTrafficLimit($0, swapDirections: swap) },
                 verifyRetries: 4,
                 verifyDelaySeconds: 1.0,
                 allowEmptyWriteReply: true
@@ -99,6 +110,7 @@ public final class MobileRepository: ObservableObject {
         guard targetUsedMb.isFinite, targetUsedMb >= 0 else {
             return .badResponse(message: "Calibration total cannot be negative", rawBody: "")
         }
+        let swap = routerModelProvider().swapsMonthlyDirections
         let formatted = Self.formatDecimalMb(targetUsedMb)
         let res = await writer.write(
             WriteSpec<TrafficLimitSettings>(
@@ -107,10 +119,10 @@ public final class MobileRepository: ObservableObject {
                     ["statisticsReset": "1", "usedFlow": formatted]
                 },
                 verify: { rb in
-                    let p = Self.parseTrafficLimit(rb)
+                    let p = Self.parseTrafficLimit(rb, swapDirections: swap)
                     return abs(p.totalUsedMb - targetUsedMb) <= max(1.0, targetUsedMb * 0.02)
                 },
-                parseResult: { Self.parseTrafficLimit($0) },
+                parseResult: { Self.parseTrafficLimit($0, swapDirections: swap) },
                 verifyRetries: 4,
                 verifyDelaySeconds: 1.0,
                 allowEmptyWriteReply: true,
@@ -124,12 +136,13 @@ public final class MobileRepository: ObservableObject {
     /// Clears router monthly traffic counters (`cmd 337` POST `{ statisticsReset: "1" }`).
     @discardableResult
     public func clearTrafficStatistics() async -> RouterResult<TrafficLimitSettings> {
+        let swap = routerModelProvider().swapsMonthlyDirections
         let res = await writer.write(
             WriteSpec<TrafficLimitSettings>(
                 cmd: 337,
                 buildPayload: { _ in ["statisticsReset": "1"] },
-                verify: { rb in Self.parseTrafficLimit(rb).totalUsedMb <= 1.0 },
-                parseResult: { Self.parseTrafficLimit($0) },
+                verify: { rb in Self.parseTrafficLimit(rb, swapDirections: swap).totalUsedMb <= 1.0 },
+                parseResult: { Self.parseTrafficLimit($0, swapDirections: swap) },
                 verifyRetries: 4,
                 verifyDelaySeconds: 1.0,
                 allowEmptyWriteReply: true,
@@ -247,116 +260,11 @@ public final class MobileRepository: ObservableObject {
         return await loadMobileAdvanced()
     }
 
-    @discardableResult
-    public func loadApnConfig() async -> RouterResult<ApnConfigSnapshot> {
-        let r213 = await session.execute(cmd: 213, method: "GET", extra: ["subcmd": 3])
-        if case .notLoggedIn(let msg) = r213 { return .notLoggedIn(msg) }
-        guard case .ok(let j213) = r213 else { return r213.castFailure() }
-        let r248 = await session.execute(cmd: 248, method: "GET")
-        let j248 = r248.getOrNull() ?? [:]
-
-        let snap = Self.parseApnSnapshot(j213: j213, j248: j248)
-        self.apnConfig = snap
-        return .ok(snap)
-    }
-
-    @discardableResult
-    public func saveApnBasic(selectType: String, mtu: Int, natEnabled: Bool) async -> RouterResult<ApnConfigSnapshot> {
-        if let err = Phase71Validators.validateApnMtu("\(mtu)", selectType: selectType) {
-            return .badResponse(message: err, rawBody: "")
-        }
-        let natVal = natEnabled ? "1" : "0"
-        let res = await writer.write(
-            WriteSpec<ApnConfigSnapshot>(
-                cmd: 213,
-                readExtra: ["subcmd": 3],
-                buildPayload: { _ in
-                    [
-                        "subcmd": 3,
-                        "selectType": selectType,
-                        "apnMTU": "\(mtu)",
-                        "apnNatName": natVal
-                    ]
-                },
-                verify: { rb in
-                    CodecHelpers.str(rb, "selectType") == selectType &&
-                        CodecHelpers.str(rb, "apnMTU") == "\(mtu)" &&
-                        CodecHelpers.str(rb, "apnNatName") == natVal
-                },
-                parseResult: { Self.parseApnSnapshot(j213: $0, j248: ["apn_list": []]) },
-                verifyRetries: 4,
-                verifyDelaySeconds: 1.5,
-                allowEmptyWriteReply: true
-            )
-        )
-        if case .ok = res {
-            return await loadApnConfig()
-        }
-        return res
-    }
-
-    @discardableResult
-    public func saveApnProfiles(_ profiles: [ApnProfile]) async -> RouterResult<[ApnProfile]> {
-        for p in profiles {
-            if let err = Phase71Validators.validateApnString(p.name, fieldLabel: "Profile name") {
-                return .badResponse(message: err, rawBody: "")
-            }
-            if let err = Phase71Validators.validateApnString(p.apnName, fieldLabel: "APN") {
-                return .badResponse(message: err, rawBody: "")
-            }
-            if let err = Phase71Validators.validateApnCredential(p.username, fieldLabel: "Username") {
-                return .badResponse(message: err, rawBody: "")
-            }
-            if let err = Phase71Validators.validateApnCredential(p.password, fieldLabel: "Password") {
-                return .badResponse(message: err, rawBody: "")
-            }
-        }
-        let wire: [[String: Any]] = profiles.map {
-            [
-                "name": $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                "apnName": $0.apnName.trimmingCharacters(in: .whitespacesAndNewlines),
-                "selectAuthtication": $0.authType,
-                "apnUserName": $0.username,
-                "apnUserPassword": $0.password,
-                "edit_flag": "1",
-                "default_flag": $0.isDefault ? "1" : "0"
-            ]
-        }
-        let res = await writer.write(
-            WriteSpec<[ApnProfile]>(
-                cmd: 248,
-                buildPayload: { _ in ["apn_list": wire] },
-                verify: { rb in
-                    let read = Self.parseApnList(rb)
-                    return read.count == profiles.count &&
-                        zip(read, profiles).allSatisfy { $0.apnName == $1.apnName.trimmingCharacters(in: .whitespacesAndNewlines) }
-                },
-                parseResult: { Self.parseApnList($0) },
-                verifyRetries: 4,
-                verifyDelaySeconds: 1.5,
-                skipPreRead: true
-            )
-        )
-        if case .ok(let saved) = res {
-            apnConfig = ApnConfigSnapshot(
-                selectType: apnConfig.selectType,
-                mtu: apnConfig.mtu,
-                natEnabled: apnConfig.natEnabled,
-                apnSwitch: apnConfig.apnSwitch,
-                customApnName: apnConfig.customApnName,
-                username: apnConfig.username,
-                password: apnConfig.password,
-                authType: apnConfig.authType,
-                profiles: saved
-            )
-        }
-        return res
-    }
-
-    private static func parseTrafficLimit(_ json: [String: Any]) -> TrafficLimitSettings {
-        // ZLT X17M swaps dl_mon_flow and ul_mon_flow on cmd 337.
-        let dlMb = CodecHelpers.doubleVal(CodecHelpers.str(json, "ul_mon_flow")) ?? 0.0
-        let ulMb = CodecHelpers.doubleVal(CodecHelpers.str(json, "dl_mon_flow")) ?? 0.0
+    private static func parseTrafficLimit(_ json: [String: Any], swapDirections: Bool) -> TrafficLimitSettings {
+        let dlKey = swapDirections ? "ul_mon_flow" : "dl_mon_flow"
+        let ulKey = swapDirections ? "dl_mon_flow" : "ul_mon_flow"
+        let dlMb = CodecHelpers.doubleVal(CodecHelpers.str(json, dlKey)) ?? 0.0
+        let ulMb = CodecHelpers.doubleVal(CodecHelpers.str(json, ulKey)) ?? 0.0
         return TrafficLimitSettings(
             limitEnabled: CodecHelpers.str(json, "limitSwitch") == "1",
             limitSize: CodecHelpers.str(json, "limitSize", fallback: "0"),
@@ -365,37 +273,6 @@ public final class MobileRepository: ObservableObject {
             dlMonthMb: dlMb,
             ulMonthMb: ulMb
         )
-    }
-
-    private static func parseApnSnapshot(j213: [String: Any], j248: [String: Any]) -> ApnConfigSnapshot {
-        ApnConfigSnapshot(
-            selectType: CodecHelpers.firstNonBlank(j213, keys: ["selectType"], defaultValue: "IP"),
-            mtu: Int(CodecHelpers.str(j213, "apnMTU")) ?? 1500,
-            natEnabled: CodecHelpers.str(j213, "apnNatName", fallback: "1") == "1",
-            apnSwitch: CodecHelpers.str(j213, "apnSwitch") == "1",
-            customApnName: CodecHelpers.str(j213, "apnName"),
-            username: CodecHelpers.str(j213, "apnUserName"),
-            password: CodecHelpers.str(j213, "apnUserPassword"),
-            authType: CodecHelpers.firstNonBlank(j213, keys: ["selectAuthtication"], defaultValue: "0"),
-            profiles: parseApnList(j248)
-        )
-    }
-
-    private static func parseApnList(_ json: [String: Any]) -> [ApnProfile] {
-        guard let arr = json["apn_list"] as? [[String: Any]] else { return [] }
-        return arr.map { row in
-            ApnProfile(
-                name: CodecHelpers.str(row, "name"),
-                apnName: CodecHelpers.str(row, "apnName"),
-                selectType: CodecHelpers.firstNonBlank(row, keys: ["selectType"], defaultValue: "IP"),
-                username: CodecHelpers.str(row, "apnUserName"),
-                password: CodecHelpers.str(row, "apnUserPassword"),
-                authType: CodecHelpers.firstNonBlank(row, keys: ["selectAuthtication"], defaultValue: "0"),
-                mtu: Int(CodecHelpers.str(row, "apnMTU")) ?? 1500,
-                natEnabled: CodecHelpers.str(row, "apnNatName", fallback: "1") == "1",
-                isDefault: CodecHelpers.str(row, "default_flag") == "1"
-            )
-        }
     }
 
     private static func unitToCode(_ raw: String) -> String {

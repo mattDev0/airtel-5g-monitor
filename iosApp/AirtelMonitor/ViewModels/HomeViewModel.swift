@@ -5,18 +5,13 @@ import Combine
 public final class HomeViewModel: ObservableObject {
     private let container: AppContainer
     private var cancellables: Set<AnyCancellable> = []
-    private var initialWifiLoaded = false
+    private var lastLoadedWifiProfileId: String?
 
     @Published public private(set) var routerState: RouterState?
     @Published public private(set) var wifiRadios = WifiRadioConfig()
-    @Published public private(set) var lockSettings: LockSettings?
     @Published public private(set) var speedUnit: SpeedUnitPreference = .mbps
     @Published public private(set) var unreadSmsCount: Int = 0
     @Published public private(set) var networkActionBusy: Bool = false
-    @Published public private(set) var lockLoading: Bool = false
-    @Published public private(set) var lockSaving: Bool = false
-    @Published public var showLockEditor: Bool = false
-    @Published public var lockMessage: String?
 
     public init(container: AppContainer) {
         self.container = container
@@ -28,25 +23,32 @@ public final class HomeViewModel: ObservableObject {
         container.wifiRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
             .store(in: &cancellables)
-        container.signalRepository.objectWillChange
-            .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
-            .store(in: &cancellables)
         container.preferences.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
+            .store(in: &cancellables)
+        container.preferences.$activeProfileId
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.lastLoadedWifiProfileId = nil
+                    self?.ensureWifiRadiosLoaded()
+                }
+            }
             .store(in: &cancellables)
     }
 
     private func sync() {
         routerState = container.statusRepository.routerState
         wifiRadios = container.wifiRepository.config
-        lockSettings = container.signalRepository.lockSettings
         speedUnit = container.preferences.speedUnitPreference
         unreadSmsCount = container.statusRepository.routerState?.unreadSmsCount ?? container.smsRepository.unreadCount
     }
 
     public func ensureWifiRadiosLoaded() {
-        guard !initialWifiLoaded else { return }
-        initialWifiLoaded = true
+        let activeId = container.preferences.activeProfileId
+        guard lastLoadedWifiProfileId != activeId else { return }
+        lastLoadedWifiProfileId = activeId
         Task {
             _ = await container.wifiRepository.loadWifiConfig()
         }
@@ -70,78 +72,6 @@ public final class HomeViewModel: ObservableObject {
 
     public func setWifi5g(_ on: Bool) {
         runWifiToggle(band: .band5g, enabled: on)
-    }
-
-    public func rescanNetwork() {
-        runAction(label: "Network rescan triggered") {
-            await self.container.signalRepository.rescanNetwork()
-        }
-    }
-
-    public func openLockEditor() {
-        showLockEditor = true
-        lockLoading = true
-        lockMessage = nil
-        Task {
-            let res = await container.signalRepository.loadLocks()
-            lockLoading = false
-            if !res.isOk {
-                lockMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveBandLock(lock4g: Bool, bands4g: Set<Int>, lock5g: Bool, bands5g: Set<Int>) {
-        guard !lockSaving else { return }
-        lockSaving = true
-        lockMessage = nil
-        Task {
-            let res = await container.signalRepository.saveBandLock(
-                lock4g: lock4g,
-                bands4g: bands4g,
-                lock5g: lock5g,
-                bands5g: bands5g
-            )
-            lockSaving = false
-            if res.isOk {
-                container.emitStatusMessage("Band lock updated")
-                container.pollingCoordinator.triggerImmediateRefresh(includeSlow: false)
-            } else {
-                lockMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveLteCellLock(enabled: Bool, cells: [LteLockCell]) {
-        guard !lockSaving else { return }
-        lockSaving = true
-        lockMessage = nil
-        Task {
-            let res = await container.signalRepository.saveLteCellLock(enabled: enabled, cells: cells)
-            lockSaving = false
-            if res.isOk {
-                container.emitStatusMessage(enabled ? "4G cell lock updated" : "4G cell lock unlocked")
-                container.pollingCoordinator.triggerImmediateRefresh(includeSlow: false)
-            } else {
-                lockMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveNrCellLock(enabled: Bool, cells: [NrLockCell]) {
-        guard !lockSaving else { return }
-        lockSaving = true
-        lockMessage = nil
-        Task {
-            let res = await container.signalRepository.saveNrCellLock(enabled: enabled, cells: cells)
-            lockSaving = false
-            if res.isOk {
-                container.emitStatusMessage(enabled ? "5G cell lock updated" : "5G cell lock unlocked")
-                container.pollingCoordinator.triggerImmediateRefresh(includeSlow: false)
-            } else {
-                lockMessage = res.errorMessage
-            }
-        }
     }
 
     private func runWifiToggle(band: WifiBand, enabled: Bool) {

@@ -54,25 +54,40 @@ public final class URLSessionRouterTransport: RouterTransport, @unchecked Sendab
     }
 }
 
-/// Manages sessionId, cmd 232->100 login, cmd 233 write token, and automatic session recovery.
+/// Manages sessionId, cmd 232->100 login, cmd 233 write token, failed-login cooldown, and automatic session recovery.
 public actor RouterSession {
+    private static let minLoginRetrySeconds: TimeInterval = 60.0
+
+    private struct FailedLogin {
+        let credentials: RouterCredentials
+        let until: TimeInterval
+        let message: String
+    }
+
     private let transport: RouterTransport
     private let credentialsProvider: @Sendable () async -> RouterCredentials
     private let onLoginSuccess: (@Sendable () async -> Void)?
+    private let clock: @Sendable () -> TimeInterval
+    private let loginBlockReason: @Sendable () async -> String?
 
     private var sessionId: String?
     private var accountLevelValue: String = "3"
     private var lastAuthError: String?
+    private var failedLogin: FailedLogin?
     private var loginTask: Task<RouterResult<Unit>, Never>?
 
     public init(
         transport: RouterTransport = URLSessionRouterTransport(),
         credentialsProvider: @escaping @Sendable () async -> RouterCredentials,
-        onLoginSuccess: (@Sendable () async -> Void)? = nil
+        onLoginSuccess: (@Sendable () async -> Void)? = nil,
+        clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSince1970 },
+        loginBlockReason: @escaping @Sendable () async -> String? = { nil }
     ) {
         self.transport = transport
         self.credentialsProvider = credentialsProvider
         self.onLoginSuccess = onLoginSuccess
+        self.clock = clock
+        self.loginBlockReason = loginBlockReason
     }
 
     public func currentAccountLevel() -> String {
@@ -83,6 +98,7 @@ public actor RouterSession {
         sessionId = nil
         lastAuthError = nil
         accountLevelValue = "3"
+        failedLogin = nil
     }
 
     public func testConnection() async -> RouterResult<Unit> {
@@ -108,6 +124,29 @@ public actor RouterSession {
         case .badResponse(let msg, let raw):
             return .badResponse(message: msg, rawBody: raw)
         }
+    }
+
+    /// Fetches a fresh `cmd 233` write token and executes a `POST` with that token attached.
+    public func executePostWithFreshToken(
+        cmd: Int,
+        extra: [String: Any] = [:],
+        timeoutSeconds: TimeInterval = 20.0,
+        allowEmptyReply: Bool = false
+    ) async -> RouterResult<[String: Any]> {
+        let tokenRes = await fetchWriteToken()
+        guard case .ok(let token) = tokenRes else {
+            return tokenRes.castFailure()
+        }
+        var payload = extra
+        payload["token"] = token
+        return await execute(
+            cmd: cmd,
+            method: "POST",
+            extra: payload,
+            timeoutSeconds: timeoutSeconds,
+            allowEmptyReply: allowEmptyReply,
+            retryOnNetworkFailure: false
+        )
     }
 
     public func execute(
@@ -165,7 +204,7 @@ public actor RouterSession {
         retryOnNetworkFailure: Bool = true
     ) async -> RouterResult<String> {
         if sessionId == nil {
-            let loginRes = await login()
+            let loginRes = await loginImplicit()
             if case .ok = loginRes {
                 // continue
             } else {
@@ -200,6 +239,10 @@ public actor RouterSession {
             return .unreachable(error.localizedDescription)
         }
 
+        if Self.isLimitedAccess(firstTry.rawBody) {
+            return .limitedAccess(cmd: cmd, message: "Router account has limited access for cmd \(cmd)")
+        }
+
         let sessionExpired = Self.isAuthExpired(firstTry.rawBody) ||
             (!isWrite && Self.isGetAuthFailure(firstTry.rawBody))
 
@@ -209,7 +252,7 @@ public actor RouterSession {
 
         // Session expired -> force fresh login (coalesced) and retry once.
         sessionId = nil
-        let relogin = await login()
+        let relogin = await loginImplicit()
         guard case .ok = relogin else {
             return relogin.castFailure()
         }
@@ -228,6 +271,9 @@ public actor RouterSession {
                 timeout: timeoutSeconds,
                 retryNetwork: false
             )
+            if Self.isLimitedAccess(secondTry.rawBody) {
+                return .limitedAccess(cmd: cmd, message: "Router account has limited access for cmd \(cmd)")
+            }
             if Self.isAuthExpired(secondTry.rawBody) {
                 return .notLoggedIn(lastAuthError ?? "Router session expired")
             }
@@ -237,7 +283,13 @@ public actor RouterSession {
         }
     }
 
+    /// Explicit login (connection test, user retry) clears failed-login cooldown and reaches the router.
     public func login() async -> RouterResult<Unit> {
+        failedLogin = nil
+        return await loginImplicit()
+    }
+
+    private func loginImplicit() async -> RouterResult<Unit> {
         if let existing = loginTask {
             return await existing.value
         }
@@ -251,7 +303,16 @@ public actor RouterSession {
     }
 
     private func performLoginLocked() async -> RouterResult<Unit> {
+        if let blocked = await loginBlockReason() {
+            return .notLoggedIn(blocked)
+        }
         let creds = await credentialsProvider()
+        if let failed = failedLogin,
+           failed.credentials == creds,
+           clock() < failed.until {
+            return .notLoggedIn(failed.message)
+        }
+
         guard let url = Self.cgiUrl(host: creds.host) else {
             return .unreachable("Invalid router host: \(creds.host)")
         }
@@ -295,9 +356,19 @@ public actor RouterSession {
                 return .badResponse(message: "Malformed login response from router", rawBody: authResp.rawBody)
             }
 
+            let msg = Self.str(authJson, "message")
+            if msg == "LIMITED_ACCESS" {
+                return .limitedAccess(cmd: 100, message: "Router account has limited access for cmd 100")
+            }
+
+            // X17U-style firmware answers a rejected login with "success":true plus login_fail/login_fail2.
+            if let reason = Self.loginFailure(authJson) {
+                return rejectLogin(reason: reason, reply: authJson, creds: creds)
+            }
+
             let ok = (authJson["success"] as? Bool == true) ||
-                (Self.str(authJson, "message") == "success") ||
-                (authJson["sessionId"] as? String)?.isEmpty == false
+                (msg == "success") ||
+                ((authJson["sessionId"] as? String)?.isEmpty == false)
 
             if ok {
                 let serverSid = Self.str(authJson, "sessionId")
@@ -305,20 +376,50 @@ public actor RouterSession {
                 let lvl = Self.str(authJson, "account_level")
                 if !lvl.isEmpty { accountLevelValue = lvl }
                 lastAuthError = nil
+                failedLogin = nil
                 if let cb = onLoginSuccess {
                     await cb()
                 }
                 return .ok(Unit())
             } else {
-                let err = Self.str(authJson, "message")
-                let friendly = err.isEmpty ? "Invalid router username or password" : err
-                lastAuthError = friendly
-                sessionId = nil
-                return .notLoggedIn(friendly)
+                let friendly = msg.isEmpty ? "Incorrect router username or password" : msg
+                return rejectLogin(reason: friendly, reply: authJson, creds: creds)
             }
         } catch {
             return .unreachable(error.localizedDescription)
         }
+    }
+
+    private func rejectLogin(reason: String, reply: [String: Any], creds: RouterCredentials) -> RouterResult<Unit> {
+        sessionId = nil
+        accountLevelValue = "3"
+        lastAuthError = reason
+        let lockSeconds = Int(Self.str(reply, "login_time").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let waitSeconds = max(Self.minLoginRetrySeconds, TimeInterval(lockSeconds + 5))
+        failedLogin = FailedLogin(
+            credentials: creds,
+            until: clock() + waitSeconds,
+            message: reason
+        )
+        return .notLoggedIn(reason)
+    }
+
+    /// Why a `cmd 100` reply is a failed login despite `success: true`, or `nil` when it isn't one.
+    public static func loginFailure(_ reply: [String: Any]) -> String? {
+        let lockSeconds = Int(str(reply, "login_time").trimmingCharacters(in: .whitespacesAndNewlines))
+        if str(reply, "login_fail2") == "fail" {
+            if let lockSeconds, lockSeconds > 0 {
+                return "Too many failed logins. The router blocks sign-in for \(lockSeconds) s"
+            }
+            return "Too many failed logins. Wait a few minutes and try again"
+        }
+        if str(reply, "login_fail") == "fail" {
+            if let lockSeconds, lockSeconds > 0 {
+                return "Incorrect router username or password. Sign-in is now blocked for \(lockSeconds) s"
+            }
+            return "Incorrect router username or password"
+        }
+        return nil
     }
 
     private func sendPost(
@@ -354,6 +455,10 @@ public actor RouterSession {
 
     private static func isAuthExpired(_ body: String) -> Bool {
         body.contains("\"NO_AUTH\"") || body.contains("\"LOGIN_TIMEOUT\"")
+    }
+
+    private static func isLimitedAccess(_ body: String) -> Bool {
+        body.contains("\"LIMITED_ACCESS\"")
     }
 
     private static func isGetAuthFailure(_ body: String) -> Bool {

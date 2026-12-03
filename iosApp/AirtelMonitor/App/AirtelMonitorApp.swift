@@ -11,12 +11,13 @@ struct AirtelMonitorApp: App {
                 .preferredColorScheme(preferredColorScheme)
                 .onAppear {
                     container.gatewayDetector.startMonitoring()
+                    container.profileCoordinator.startWatching(gatewayDetector: container.gatewayDetector)
                     container.pollingCoordinator.onForegroundChanged(scenePhase == .active)
                 }
                 .onChange(of: scenePhase) { newPhase in
                     container.pollingCoordinator.onForegroundChanged(newPhase == .active)
                     if newPhase == .active {
-                        container.gatewayDetector.refreshNow()
+                        container.profileCoordinator.reprobeCurrentGateway(gatewayDetector: container.gatewayDetector)
                     }
                 }
         }

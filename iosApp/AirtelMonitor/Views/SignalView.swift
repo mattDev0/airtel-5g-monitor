@@ -8,6 +8,7 @@ public struct SignalView: View {
     @StateObject private var viewModel: SignalViewModel
     @State private var chartMetric: SignalChartMetric = .rsrp
     @State private var openConnectionModal = false
+    @State private var showRescanConfirm = false
 
     private enum SignalChartMetric: String, CaseIterable, Identifiable {
         case rsrp = "RSRP"
@@ -67,6 +68,7 @@ public struct SignalView: View {
                 cellLock: viewModel.routerState?.cellLock,
                 isLoading: viewModel.lockLoading,
                 isSaving: viewModel.lockSaving,
+                accessDenied: viewModel.lockAccessDenied,
                 message: viewModel.lockMessage,
                 onSaveBandLock: { l4, b4, l5, b5 in
                     viewModel.saveBandLock(lock4g: l4, bands4g: b4, lock5g: l5, bands5g: b5)
@@ -78,6 +80,20 @@ public struct SignalView: View {
                     viewModel.saveNrCellLock(enabled: enabled, cells: cells)
                 }
             )
+        }
+        .sheet(isPresented: $showRescanConfirm) {
+            ConfirmSheet(
+                request: ConfirmPromptRequest(
+                    title: "Rescan Cellular Network?",
+                    impactMessage: "Mobile internet will briefly disconnect while the modem rescans and re-registers on 4G/5G towers.",
+                    confirmLabel: "Rescan Network",
+                    tier: .connectivity,
+                    onConfirm: {
+                        viewModel.rescanNetwork()
+                    }
+                )
+            )
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $openConnectionModal) {
             OnboardingView(container: container)
@@ -102,7 +118,7 @@ public struct SignalView: View {
                 .liquidGlassSmallButton()
 
                 Button {
-                    viewModel.rescanNetwork()
+                    showRescanConfirm = true
                 } label: {
                     if viewModel.rescanBusy {
                         ProgressView().controlSize(.small)

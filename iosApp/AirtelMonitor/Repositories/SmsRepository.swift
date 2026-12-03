@@ -21,6 +21,13 @@ public final class SmsRepository: ObservableObject {
         self.onUnreadCountSync = onUnreadCountSync
     }
 
+    public func reset() {
+        inboxPage = SmsPage(folder: .inbox)
+        outboxPage = SmsPage(folder: .outbox)
+        settings = SmsSettings()
+        unreadCount = 0
+    }
+
     @discardableResult
     public func loadPage(folder: SmsFolder, page: Int = 1) async -> RouterResult<SmsPage> {
         let safePage = max(1, page)

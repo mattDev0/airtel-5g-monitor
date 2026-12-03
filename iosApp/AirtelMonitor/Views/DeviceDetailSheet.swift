@@ -78,18 +78,21 @@ public struct DeviceDetailSheet: View {
                                 .liquidGlassSmallButton()
 
                                 if !device.mac.isEmpty && !device.ip.isEmpty {
+                                    let reserved = viewModel.isMacReserved(device.mac)
                                     Button {
-                                        let target = device
-                                        dismiss()
-                                        viewModel.openPolicySheet(.staticLeases, prefill: target)
+                                        viewModel.toggleReserveStaticIp(for: device)
                                     } label: {
-                                        Label("Reserve Static IP", systemImage: "pin")
-                                            .frame(maxWidth: .infinity)
+                                        Label(
+                                            reserved ? "Remove Static IP" : "Reserve Static IP (\(device.ip))",
+                                            systemImage: reserved ? "pin.slash" : "pin"
+                                        )
+                                        .frame(maxWidth: .infinity)
                                     }
+                                    .disabled(viewModel.staticLeasesSaving)
                                     .liquidGlassSmallButton()
                                 }
 
-                                if !device.mac.isEmpty {
+                                if !device.mac.isEmpty && !viewModel.macFilterAccessDenied {
                                     let blocked = viewModel.isMacBlocked(device.mac)
                                     Button {
                                         showBlockConfirm = true
@@ -100,19 +103,8 @@ public struct DeviceDetailSheet: View {
                                         )
                                         .frame(maxWidth: .infinity)
                                     }
+                                    .disabled(viewModel.macFilterSaving)
                                     .liquidGlassActionButton(tint: blocked ? AirtelTheme.success : AirtelTheme.error)
-                                }
-
-                                if (!viewModel.featureFlags.isLoaded || viewModel.featureFlags.parentalControlAvailable) && !device.mac.isEmpty {
-                                    Button {
-                                        let target = device
-                                        dismiss()
-                                        viewModel.openPolicySheet(.parentalControl, prefill: target)
-                                    } label: {
-                                        Label("Parental Control Rules", systemImage: "figure.2.and.child.holdinghands")
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                    .liquidGlassSmallButton()
                                 }
                             }
                         }

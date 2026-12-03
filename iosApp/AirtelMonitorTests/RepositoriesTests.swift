@@ -108,22 +108,8 @@ final class RepositoriesTests: XCTestCase {
         XCTAssertNotNil(posts.first?.payload["usedFlow"])
     }
 
-    func testSimSmsAndUssdRepositories() async {
+    func testSmsAndUssdRepositories() async {
         let (transport, session, writer, _) = makeStack()
-
-        // SIM change PIN (cmd 51 subcmd 4 -> pin + pinPasswordChange + enable: "2")
-        await transport.setHandler(cmd: 51, method: "POST") { _ in .ok(["message": "0", "success": true]) }
-        await transport.setHandler(cmd: 134, method: "GET") { _ in
-            .ok(["lock_pin_switch": "1", "lock_pin_flag": "0", "pin_left_times": "3"])
-        }
-        await transport.setHandler(cmd: 113, method: "GET") { _ in .ok(["sim_status": "1"]) }
-        let simRepo = SimRepository(session: session, writer: writer)
-        let pinRes = await simRepo.changePin(oldPin: "1234", newPin: "4321")
-        XCTAssertTrue(pinRes.isOk)
-        let pinPost = await transport.recordedRequests().first { $0.cmd == 51 && $0.method == "POST" }
-        XCTAssertEqual(pinPost?.payload["subcmd"] as? String, "4")
-        XCTAssertEqual(pinPost?.payload["pinPasswordChange"] as? String, "4321")
-        XCTAssertEqual(pinPost?.payload["enable"] as? String, "2")
 
         // SMS load & send (Base64 UTF-8 of "<idx> <readFlag> <phone> <yyyy-MM-dd HH:mm> <body...>")
         let rowB64 = CodecHelpers.encodeBase64Utf8("1 0 +234800 2026-05-01 10:00 Welcome to Airtel 5G")
@@ -156,33 +142,20 @@ final class RepositoriesTests: XCTestCase {
         XCTAssertTrue(reply.text.contains("Check Balance"))
     }
 
-    func testSecurityParentalAndSystemRepositories() async {
+    func testSecurityMacFilterAndSystemRepositories() async {
         let (transport, session, writer, prefs) = makeStack()
 
-        // Security: reserved system port check & firewall switch
-        await transport.setHandler(cmd: 400, method: "GET") { _ in .ok(["systemPort": "80 443"]) }
-        await transport.setHandler(cmd: 367, method: "GET") { _ in .ok(["fw_switch": "1", "level": "high"]) }
-        let secRepo = SecurityRepository(session: session, writer: writer)
-        _ = await secRepo.loadAll()
-        let badPort = await secRepo.savePortForwards([
-            PortForwardRule(port: "80", mappingPort: "80", mappingIp: "192.168.1.50")
-        ])
-        XCTAssertFalse(badPort.isOk)
-
-        await transport.setHandler(cmd: 367, method: "POST") { _ in .ok(["success": true]) }
-        let fwRes = await secRepo.saveFirewallSwitch(enabled: true, level: .high)
-        XCTAssertTrue(fwRes.isOk)
-
-        // Parental Control: speed rules cmd 382
-        await transport.setHandler(cmd: 382, method: "GET") { _ in
-            .ok(["datas": [["ip": "192.168.1.50", "maxSpeed": "512", "enableRule": true]]])
+        // Security: MAC filter cmd 23 + applyFilter cmd 20
+        await transport.setHandler(cmd: 23, method: "GET") { _ in
+            .ok(["datas": [["mac": "AA:BB:CC:11:22:33", "remark": "Phone", "ippro": "IPV4", "enableRule": true, "enableLink": false]]])
         }
-        await transport.setHandler(cmd: 382, method: "POST") { _ in .ok(["success": true]) }
-        let pcRepo = ParentalControlRepository(session: session, writer: writer)
-        let speedRes = await pcRepo.saveSpeedRules([ParentalSpeedRule(ip: "192.168.1.50", speedKbps: 512)])
-        XCTAssertEqual(speedRes.getOrNull()?.first?.speedKbps, 512)
+        await transport.setHandler(cmd: 23, method: "POST") { _ in .ok(["success": true]) }
+        let secRepo = SecurityRepository(session: session, writer: writer)
+        let macRes = await secRepo.saveMacFilters([MacFilterRule(mac: "aa:bb:cc:11:22:33", remark: "Phone")])
+        XCTAssertTrue(macRes.isOk)
+        XCTAssertEqual(macRes.getOrNull()?.first?.mac, "AA:BB:CC:11:22:33")
 
-        // System: log settings + logs + syncClientTime
+        // System: log settings + logs
         await transport.setHandler(cmd: 322, method: "GET") { _ in
             .ok(["logSize": "50000", "logGrade": "4"])
         }
@@ -190,7 +163,6 @@ final class RepositoriesTests: XCTestCase {
         await transport.setHandler(cmd: 17, method: "GET") { _ in
             .raw(200, "2026-05-01 10:00:00 [info] Modem connected\n")
         }
-        await transport.setHandler(cmd: 321, method: "POST") { _ in .ok(["success": true]) }
 
         let sysRepo = SystemRepository(session: session, writer: writer, preferences: prefs)
         let logSave = await sysRepo.saveLogSettings(logSizeKb: 50, logGrade: .info)
@@ -198,9 +170,6 @@ final class RepositoriesTests: XCTestCase {
 
         let logsRes = await sysRepo.loadSystemLogs()
         XCTAssertEqual(logsRes.getOrNull()?.count, 1)
-
-        let timeSync = await sysRepo.syncClientTime(now: Date(timeIntervalSince1970: 1_777_629_600))
-        XCTAssertTrue(timeSync.isOk)
     }
 
     func testAlertEvaluatorDeduplicationAndRecovery() {

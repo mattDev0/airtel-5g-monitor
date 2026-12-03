@@ -5,6 +5,7 @@ public struct LockEditorSheet: View {
     public let cellLock: CellLockInfo?
     public let isLoading: Bool
     public let isSaving: Bool
+    public let accessDenied: Bool
     public let message: String?
     public let onSaveBandLock: (Bool, Set<Int>, Bool, Set<Int>) -> Void
     public let onSaveLteCellLock: (Bool, [LteLockCell]) -> Void
@@ -46,6 +47,7 @@ public struct LockEditorSheet: View {
         cellLock: CellLockInfo?,
         isLoading: Bool,
         isSaving: Bool,
+        accessDenied: Bool = false,
         message: String?,
         onSaveBandLock: @escaping (Bool, Set<Int>, Bool, Set<Int>) -> Void,
         onSaveLteCellLock: @escaping (Bool, [LteLockCell]) -> Void,
@@ -55,6 +57,7 @@ public struct LockEditorSheet: View {
         self.cellLock = cellLock
         self.isLoading = isLoading
         self.isSaving = isSaving
+        self.accessDenied = accessDenied
         self.message = message
         self.onSaveBandLock = onSaveBandLock
         self.onSaveLteCellLock = onSaveLteCellLock
@@ -65,26 +68,32 @@ public struct LockEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    Picker("Section", selection: $section) {
-                        ForEach(LockSection.allCases) { sec in
-                            Text(sec.rawValue).tag(sec)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if let message, !message.isEmpty {
-                        Text(message)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(AirtelTheme.warning)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(AirtelTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-
                     if isLoading {
                         ProgressView("Loading router lock configuration...")
                             .padding(.vertical, 32)
+                    } else if accessDenied {
+                        EmptyStateView(
+                            icon: "lock.shield",
+                            title: "Restricted by Router Account",
+                            message: message ?? "Band and cell lock controls require an elevated router account. Your current account has read-only access to radio settings."
+                        )
                     } else {
+                        Picker("Section", selection: $section) {
+                            ForEach(LockSection.allCases) { sec in
+                                Text(sec.rawValue).tag(sec)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        if let message, !message.isEmpty {
+                            Text(message)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AirtelTheme.warning)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .background(AirtelTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
                         switch section {
                         case .bands:
                             bandLockContent

@@ -21,7 +21,6 @@ public struct DevicesView: View {
                 }
 
                 summaryCountsCard
-                policyActionsRow
                 filtersCard
 
                 if viewModel.filteredDevices.isEmpty {
@@ -55,22 +54,15 @@ public struct DevicesView: View {
         .refreshable {
             shellVM.forceRefresh()
         }
+        .onAppear {
+            viewModel.ensurePoliciesLoaded()
+        }
         .sheet(item: $viewModel.selectedDevice) { dev in
             DeviceDetailSheet(device: dev, viewModel: viewModel)
         }
         .sheet(item: $viewModel.renameTarget) { dev in
             RenameDeviceSheet(device: dev, viewModel: viewModel)
                 .presentationDetents([.medium])
-        }
-        .sheet(item: $viewModel.activePolicySheet) { sheet in
-            switch sheet {
-            case .staticLeases:
-                StaticLeasesSheet(viewModel: viewModel)
-            case .macFilter:
-                MacFilterPolicySheet(viewModel: viewModel)
-            case .parentalControl:
-                ParentalControlSheet(viewModel: viewModel)
-            }
         }
         .sheet(isPresented: $openConnectionModal) {
             OnboardingView(container: container)
@@ -84,35 +76,6 @@ public struct DevicesView: View {
                 StatTile(title: "5 GHz", value: "\(viewModel.wifi5gCount)", accent: AirtelTheme.nr5g)
                 StatTile(title: "2.4 GHz", value: "\(viewModel.wifi24gCount)", accent: AirtelTheme.lte4g)
                 StatTile(title: "LAN", value: "\(viewModel.lanCount)", accent: .secondary)
-            }
-        }
-    }
-
-    private var policyActionsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                Button {
-                    viewModel.openPolicySheet(.staticLeases)
-                } label: {
-                    Label("Static DHCP", systemImage: "pin.fill")
-                }
-                .liquidGlassSmallButton()
-
-                Button {
-                    viewModel.openPolicySheet(.macFilter)
-                } label: {
-                    Label("MAC Filter", systemImage: "shield.lefthalf.filled")
-                }
-                .liquidGlassSmallButton()
-
-                if !viewModel.featureFlags.isLoaded || viewModel.featureFlags.parentalControlAvailable {
-                    Button {
-                        viewModel.openPolicySheet(.parentalControl)
-                    } label: {
-                        Label("Parental Control", systemImage: "figure.2.and.child.holdinghands")
-                    }
-                    .liquidGlassSmallButton()
-                }
             }
         }
     }

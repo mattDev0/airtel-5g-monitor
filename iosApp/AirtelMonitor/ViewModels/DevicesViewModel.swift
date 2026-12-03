@@ -1,17 +1,11 @@
 import Foundation
 import Combine
 
-public enum DevicePolicySheet: String, Identifiable {
-    case staticLeases
-    case macFilter
-    case parentalControl
-    public var id: String { rawValue }
-}
-
 @MainActor
 public final class DevicesViewModel: ObservableObject {
     private let container: AppContainer
     private var cancellables: Set<AnyCancellable> = []
+    private var lastLoadedPoliciesProfileId: String?
 
     @Published public private(set) var allDevices: [DeviceItem] = []
     @Published public private(set) var filteredDevices: [DeviceItem] = []
@@ -29,23 +23,14 @@ public final class DevicesViewModel: ObservableObject {
 
     @Published public var selectedDevice: DeviceItem?
     @Published public var renameTarget: DeviceItem?
-    @Published public var activePolicySheet: DevicePolicySheet?
-    @Published public var prefillDevice: DeviceItem?
 
-    @Published public private(set) var featureFlags = RouterFeatureFlags()
     @Published public private(set) var staticLeases: [StaticDhcpLease] = []
-    @Published public private(set) var staticLeasesLoading = false
     @Published public private(set) var staticLeasesSaving = false
 
     @Published public private(set) var macFilterRules: [MacFilterRule] = []
     @Published public private(set) var macAcceptAll = true
-    @Published public private(set) var macFilterLoading = false
     @Published public private(set) var macFilterSaving = false
-
-    @Published public private(set) var parental = ParentalControlSnapshot()
-    @Published public private(set) var parentalLoading = false
-    @Published public private(set) var parentalSaving = false
-    @Published public var policyErrorMessage: String?
+    @Published public private(set) var macFilterAccessDenied = false
 
     public init(container: AppContainer) {
         self.container = container
@@ -63,26 +48,44 @@ public final class DevicesViewModel: ObservableObject {
         container.securityRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
             .store(in: &cancellables)
-        container.parentalControlRepository.objectWillChange
-            .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
-            .store(in: &cancellables)
-        container.featureFlagRepository.objectWillChange
-            .sink { [weak self] _ in Task { @MainActor in self?.syncFromContainer() } }
+        container.preferences.$activeProfileId
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.lastLoadedPoliciesProfileId = nil
+                    self?.macFilterAccessDenied = false
+                    self?.ensurePoliciesLoaded()
+                }
+            }
             .store(in: &cancellables)
     }
 
     private func syncFromContainer() {
         let raw = container.statusRepository.routerState?.devices ?? []
         allDevices = container.deviceRepository.enrichDevices(raw)
-        featureFlags = container.featureFlagRepository.flags
         staticLeases = container.lanRepository.staticLeases
         macFilterRules = container.securityRepository.macFilters
         macAcceptAll = container.securityRepository.defaultPolicy.acceptAllV4
-        parental = container.parentalControlRepository.snapshot
         if let sel = selectedDevice {
             selectedDevice = allDevices.first(where: { $0.id == sel.id }) ?? sel
         }
         recomputeFiltered()
+    }
+
+    public func ensurePoliciesLoaded() {
+        let activeId = container.preferences.activeProfileId
+        guard lastLoadedPoliciesProfileId != activeId else { return }
+        lastLoadedPoliciesProfileId = activeId
+        Task {
+            _ = await container.lanRepository.loadStaticLeases()
+            let macRes = await container.securityRepository.loadMacFilters()
+            if case .limitedAccess = macRes {
+                macFilterAccessDenied = true
+            } else if macRes.isOk {
+                macFilterAccessDenied = false
+            }
+        }
     }
 
     private func recomputeFiltered() {
@@ -91,7 +94,7 @@ public final class DevicesViewModel: ObservableObject {
         offlineCount = totalCount - onlineCount
         wifi5gCount = allDevices.filter { $0.band.contains("5") }.count
         wifi24gCount = allDevices.filter { $0.band.contains("2.4") }.count
-        lanCount = allDevices.filter { $0.band.uppercased() == "LAN" }.count
+        lanCount = allDevices.filter { Self.isLanBand($0.band) }.count
 
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = allDevices.filter { dev in
@@ -108,7 +111,7 @@ public final class DevicesViewModel: ObservableObject {
             case .all: bandMatch = true
             case .wifi5g: bandMatch = dev.band.contains("5")
             case .wifi24g: bandMatch = dev.band.contains("2.4")
-            case .lan: bandMatch = dev.band.uppercased() == "LAN"
+            case .lan: bandMatch = Self.isLanBand(dev.band)
             }
             guard bandMatch else { return false }
 
@@ -139,13 +142,17 @@ public final class DevicesViewModel: ObservableObject {
         }
     }
 
+    private static func isLanBand(_ band: String) -> Bool {
+        band.localizedCaseInsensitiveContains("LAN") || band.localizedCaseInsensitiveContains("Ethernet")
+    }
+
     public func isMacReserved(_ mac: String) -> Bool {
         guard let norm = Phase71Validators.normalizeMac(mac) else { return false }
         return staticLeases.contains { $0.mac.caseInsensitiveCompare(norm) == .orderedSame }
     }
 
     public func isMacBlocked(_ mac: String) -> Bool {
-        guard let norm = Phase71Validators.normalizeMac(mac) else { return false }
+        guard !macFilterAccessDenied, let norm = Phase71Validators.normalizeMac(mac) else { return false }
         if macAcceptAll {
             return macFilterRules.contains { $0.enableRule && !$0.enableLink && $0.mac.caseInsensitiveCompare(norm) == .orderedSame }
         } else {
@@ -167,51 +174,37 @@ public final class DevicesViewModel: ObservableObject {
         renameTarget = nil
     }
 
-    public func openPolicySheet(_ sheet: DevicePolicySheet, prefill: DeviceItem? = nil) {
-        prefillDevice = prefill
-        policyErrorMessage = nil
-        activePolicySheet = sheet
-        switch sheet {
-        case .staticLeases: loadStaticLeases()
-        case .macFilter: loadMacFilter()
-        case .parentalControl: loadParentalControl()
+    public func toggleReserveStaticIp(for device: DeviceItem) {
+        guard let norm = Phase71Validators.normalizeMac(device.mac), !device.ip.isEmpty else {
+            container.emitStatusMessage("Device needs both IP and MAC to reserve a static IP")
+            return
         }
-    }
-
-    public func loadStaticLeases() {
-        staticLeasesLoading = true
-        Task {
-            _ = await container.featureFlagRepository.load()
-            let res = await container.lanRepository.loadStaticLeases()
-            staticLeasesLoading = false
-            if !res.isOk { policyErrorMessage = res.errorMessage }
-        }
-    }
-
-    public func saveStaticLeases(_ leases: [StaticDhcpLease]) {
         guard !staticLeasesSaving else { return }
         staticLeasesSaving = true
-        policyErrorMessage = nil
         Task {
+            _ = await container.lanRepository.loadStaticLeases()
+            var next = container.lanRepository.staticLeases
+            let alreadyReserved = next.contains { $0.mac.caseInsensitiveCompare(norm) == .orderedSame }
+            if alreadyReserved {
+                next.removeAll { $0.mac.caseInsensitiveCompare(norm) == .orderedSame }
+            } else {
+                next.removeAll { $0.ip == device.ip }
+                next.append(StaticDhcpLease(ip: device.ip, mac: norm))
+            }
             let res = await container.lanRepository.saveStaticLeases(
-                leases,
+                next,
                 syncIpMacBinding: container.featureFlagRepository.flags.dhcpIpMacBindingSync
             )
             staticLeasesSaving = false
             if res.isOk {
-                container.emitStatusMessage("Static DHCP leases saved")
+                container.emitStatusMessage(
+                    alreadyReserved
+                        ? "Removed static IP for \(device.displayName)"
+                        : "Reserved \(device.ip) for \(device.displayName)"
+                )
             } else {
-                policyErrorMessage = res.errorMessage
+                container.emitStatusMessage(res.errorMessage ?? "Could not update static IP")
             }
-        }
-    }
-
-    public func loadMacFilter() {
-        macFilterLoading = true
-        Task {
-            let res = await container.securityRepository.loadAll()
-            macFilterLoading = false
-            if !res.isOk { policyErrorMessage = res.errorMessage }
         }
     }
 
@@ -223,7 +216,13 @@ public final class DevicesViewModel: ObservableObject {
         guard !macFilterSaving else { return }
         macFilterSaving = true
         Task {
-            _ = await container.securityRepository.loadAll()
+            let loadRes = await container.securityRepository.loadMacFilters()
+            if case .limitedAccess = loadRes {
+                macFilterSaving = false
+                macFilterAccessDenied = true
+                container.emitStatusMessage("Router account cannot modify MAC filter")
+                return
+            }
             let blocked = isMacBlocked(norm)
             var nextRules = container.securityRepository.macFilters
             if container.securityRepository.defaultPolicy.acceptAllV4 {
@@ -245,91 +244,6 @@ public final class DevicesViewModel: ObservableObject {
                 container.emitStatusMessage(blocked ? "Allowed \(device.displayName)" : "Blocked \(device.displayName)")
             } else {
                 container.emitStatusMessage(res.errorMessage ?? "MAC filter update failed")
-            }
-        }
-    }
-
-    public func saveMacFilters(_ rules: [MacFilterRule]) {
-        guard !macFilterSaving else { return }
-        macFilterSaving = true
-        policyErrorMessage = nil
-        Task {
-            let res = await container.securityRepository.saveMacFilters(rules)
-            macFilterSaving = false
-            if res.isOk {
-                container.emitStatusMessage("MAC filter rules saved")
-            } else {
-                policyErrorMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func loadParentalControl() {
-        parentalLoading = true
-        Task {
-            _ = await container.featureFlagRepository.load()
-            let res = await container.parentalControlRepository.loadAll()
-            parentalLoading = false
-            if !res.isOk { policyErrorMessage = res.errorMessage }
-        }
-    }
-
-    public func setParentalEnabled(_ enabled: Bool) {
-        guard !parentalSaving else { return }
-        parentalSaving = true
-        policyErrorMessage = nil
-        Task {
-            let res = await container.parentalControlRepository.setEnabled(enabled)
-            parentalSaving = false
-            if res.isOk {
-                container.emitStatusMessage(enabled ? "Parental control enabled" : "Parental control disabled")
-            } else {
-                policyErrorMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveParentalTimeRules(_ rules: [ParentalTimeRule]) {
-        guard !parentalSaving else { return }
-        parentalSaving = true
-        policyErrorMessage = nil
-        Task {
-            let res = await container.parentalControlRepository.saveTimeRules(rules)
-            parentalSaving = false
-            if res.isOk {
-                container.emitStatusMessage("Schedule rules saved")
-            } else {
-                policyErrorMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveParentalSpeedRules(_ rules: [ParentalSpeedRule]) {
-        guard !parentalSaving else { return }
-        parentalSaving = true
-        policyErrorMessage = nil
-        Task {
-            let res = await container.parentalControlRepository.saveSpeedRules(rules)
-            parentalSaving = false
-            if res.isOk {
-                container.emitStatusMessage("Speed limit rules saved")
-            } else {
-                policyErrorMessage = res.errorMessage
-            }
-        }
-    }
-
-    public func saveParentalUrlRules(_ rules: [ParentalUrlRule]) {
-        guard !parentalSaving else { return }
-        parentalSaving = true
-        policyErrorMessage = nil
-        Task {
-            let res = await container.parentalControlRepository.saveUrlRules(rules)
-            parentalSaving = false
-            if res.isOk {
-                container.emitStatusMessage("Parental URL rules saved")
-            } else {
-                policyErrorMessage = res.errorMessage
             }
         }
     }

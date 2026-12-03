@@ -7,8 +7,8 @@ Monitor and manage ZLT 5G home routers over your local LAN without opening the r
 
 It talks to the router's internal CGI (`/cgi-bin/http.cgi`) with the challenge-token SHA-256 login, and covers what
 you'd otherwise open the router's web page for day to day: live speed and signal, band and cell lock (where the
-login permits), connected devices, Wi-Fi, SMS and USSD, data usage, diagnostics and reboot. Android 3.3 keeps one
-profile per router and switches automatically by Wi-Fi gateway and unauthenticated model probe (`cmd 80`/`113`),
+login permits), connected devices, Wi-Fi, SMS and USSD, data usage, diagnostics and reboot. Both Android and iOS (3.3.1)
+keep one profile per router and switch automatically by Wi-Fi gateway and unauthenticated model probe (`cmd 80`/`113`),
 including between two routers that share `192.168.0.1`.
 
 Ships in four forms. The desktop and Termux versions share one Python core
@@ -33,7 +33,7 @@ Android 3.0, live against the router. Wi-Fi and device names are blurred. (3.1 r
 |---|---|
 | <img src="docs/screenshots/android-settings.png" alt="Settings: Wi-Fi radios and credentials" width="250"> | <img src="docs/screenshots/android-usage.png" alt="Data usage: monthly and current traffic" width="250"> |
 
-The iOS app has the same four tabs but still carries the 3.0 feature set until it is trimmed to match Android 3.1.
+The iOS app has the same four tabs and 3.3.1 feature parity with Android (including Liquid Glass on iOS 26).
 The iOS screenshots below are from 2.6 and will be updated:
 
 <img src="docs/screenshots/ios-dashboard.png" alt="iOS dashboard (2.6)" width="250"> <img src="docs/screenshots/ios-wifi-dns.png" alt="iOS Wi-Fi radios and LAN DNS (2.6)" width="250">
@@ -61,10 +61,10 @@ This rewrites `mobile/airtel_monitor.py` (binds `0.0.0.0`). The Android and iOS
 apps don't use it; they reimplement the client natively.
 
 ## What works and what doesn't (these firmwares)
-Android 3.3 has four tabs: **Home, Signal, Devices and Settings**. It keeps what you use day to day, supports multiple
-saved routers with automatic Wi-Fi switching (Airtel X17M, MTN X20, MTN X17U), and leaves set-once or no-effect
-settings to the router's web page (see below). iOS still has the 3.0 feature set.
-- ✅ **Multi-router profiles (Android 3.2+):** saves separate logins and daily usage/alert history per router, probes
+Both Android and iOS (3.3.1) have four tabs: **Home, Signal, Devices and Settings**. They keep what you use day to day,
+support multiple saved routers with automatic Wi-Fi switching (Airtel X17M, MTN X20, MTN X17U), and leave set-once or
+no-effect settings to the router's web page (see below).
+- ✅ **Multi-router profiles (3.2+):** saves separate logins and daily usage/alert history per router, probes
   `cmd 80`/`113` without sending credentials to distinguish models sharing `192.168.0.1`, and guards against login
   lockouts when a different router model answers at a saved IP.
 - ✅ **Home:** live WAN download/upload (`cmd 18` counters on X17M/X17U; `cmd 205` flow window on X20; Mbps or MB/s),
@@ -97,8 +97,9 @@ Encrypted DataStore (`AndroidKeystore` AES-GCM) stores router credentials locall
 Build steps: **`docs/ANDROID_BUILD.md`**. Architecture and the Android 16+ `ACCESS_LOCAL_NETWORK` permission: **`docs/ANDROID_NOTES.md`**. V3 rebuild log: **`docs/V3_PROGRESS.md`**. Router protocol notes: **`docs/ROUTER_API.md`**.
 
 ## iOS
-Native SwiftUI, iOS 16+, with Liquid Glass on iOS 26 and feature parity with Android 3.0 (70 XCTests, including exact
-payload tests for every settings change). Built unsigned by GitHub Actions (no Mac needed); install steps in **`docs/IOS_BUILD.md`**.
+Native SwiftUI, iOS 16+, with Liquid Glass on iOS 26 and full 3.3.1 feature parity with Android (multi-router profiles,
+Airtel X17M / MTN X20 / MTN X17U quirks, and XCTests covering exact payloads and router isolation). Built unsigned by
+GitHub Actions (no Mac needed); install steps in **`docs/IOS_BUILD.md`**.
 
 ## Note
 Uses your router's LAN login (`root`/`admin` on Airtel X17M & MTN X20, `admin`/`admin` on MTN X17U), changeable in the

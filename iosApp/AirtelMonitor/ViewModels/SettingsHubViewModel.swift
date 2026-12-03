@@ -5,16 +5,10 @@ public enum ActiveSettingsSheet: String, Identifiable {
     case wifi24g
     case wifi5g
     case wifiQr
-    case guestWifi
     case wifiAdvanced
     case wifiPower
-    case wifiWps
-    case wifiSchedule
     case mobileNetwork
-    case apn
-    case simPin
     case lanDhcp
-    case diagnosis
     case connection
     public var id: String { rawValue }
 }
@@ -23,12 +17,14 @@ public enum ActiveSettingsSheet: String, Identifiable {
 public final class SettingsHubViewModel: ObservableObject {
     private let container: AppContainer
     private var cancellables: Set<AnyCancellable> = []
-    private var diagTask: Task<Void, Never>?
-    private var randomWpsTask: Task<Void, Never>?
+    private var lastLoadedProfileId: String?
 
+    @Published public private(set) var profiles: [RouterProfile] = []
+    @Published public private(set) var activeProfileId: String = RouterProfiles.legacyId
     @Published public private(set) var routerHost: String = "192.168.1.1"
     @Published public private(set) var username: String = "user"
     @Published public private(set) var hasSavedPassword: Bool = false
+    @Published public private(set) var routerModel: RouterModel = .unknown
     @Published public private(set) var pollIntervalSeconds: Double = 2.0
     @Published public private(set) var themePreference: ThemePreference = .system
     @Published public private(set) var speedUnit: SpeedUnitPreference = .mbps
@@ -37,22 +33,15 @@ public final class SettingsHubViewModel: ObservableObject {
 
     @Published public private(set) var featureFlags = RouterFeatureFlags()
     @Published public private(set) var wifiDetails = WifiBandDetails()
-    @Published public private(set) var guestWifi = GuestWifiSnapshot()
     @Published public private(set) var adv24g: WifiAdvancedBandConfig?
     @Published public private(set) var adv5g: WifiAdvancedBandConfig?
     @Published public private(set) var power411: WifiPower411Config?
-    @Published public private(set) var wps = WpsSnapshot()
-    @Published public private(set) var wifiSchedule = WifiScheduleConfig()
 
     @Published public private(set) var mobileAdvanced = MobileAdvancedConfig()
-    @Published public private(set) var apnConfig = ApnConfigSnapshot()
     @Published public private(set) var networkModeSummary: String = "--"
     @Published public private(set) var networkModeLabel: String = "--"
-    @Published public private(set) var simState = SimPinState()
     @Published public private(set) var lanConfig = LanConfig()
-    @Published public private(set) var diagnosisState = DiagnosisState()
 
-    @Published public private(set) var randomWpsPin: String?
     @Published public private(set) var sheetLoading = false
     @Published public private(set) var sheetSaving = false
     @Published public var sheetError: String?
@@ -77,19 +66,29 @@ public final class SettingsHubViewModel: ObservableObject {
         container.mobileRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
             .store(in: &cancellables)
-        container.simRepository.objectWillChange
-            .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
-            .store(in: &cancellables)
         container.lanRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
+            .store(in: &cancellables)
+        container.preferences.$activeProfileId
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.lastLoadedProfileId = nil
+                    self?.ensureLoaded()
+                }
+            }
             .store(in: &cancellables)
     }
 
     private func sync() {
         let p = container.preferences
+        profiles = p.profiles
+        activeProfileId = p.activeProfileId
         routerHost = p.routerHost
         username = p.username
         hasSavedPassword = p.hasSavedPassword
+        routerModel = container.profileCoordinator.currentModel()
         pollIntervalSeconds = p.pollIntervalSeconds
         themePreference = p.themePreference
         speedUnit = p.speedUnitPreference
@@ -97,16 +96,11 @@ public final class SettingsHubViewModel: ObservableObject {
 
         featureFlags = container.featureFlagRepository.flags
         wifiDetails = container.wifiRepository.bandDetails
-        guestWifi = container.wifiRepository.guestWifi
         adv24g = container.wifiRepository.adv24g
         adv5g = container.wifiRepository.adv5g
         power411 = container.wifiRepository.power411
-        wps = container.wifiRepository.wps
-        wifiSchedule = container.wifiRepository.schedule
 
         mobileAdvanced = container.mobileRepository.mobileAdvanced
-        apnConfig = container.mobileRepository.apnConfig
-        simState = container.simRepository.state ?? SimPinState()
         lanConfig = container.lanRepository.lanConfig
         unreadSmsCount = container.statusRepository.routerState?.unreadSmsCount ?? container.smsRepository.unreadCount
 
@@ -120,13 +114,15 @@ public final class SettingsHubViewModel: ObservableObject {
     }
 
     public func ensureLoaded() {
+        let activeId = container.preferences.activeProfileId
+        guard lastLoadedProfileId != activeId else { return }
+        lastLoadedProfileId = activeId
         Task {
             if !container.featureFlagRepository.flags.isLoaded {
                 _ = await container.featureFlagRepository.load()
             }
             _ = await container.wifiRepository.loadWifiBandDetails()
             _ = await container.lanRepository.loadLanConfig()
-            _ = await container.simRepository.loadStatus()
         }
     }
 
@@ -134,24 +130,32 @@ public final class SettingsHubViewModel: ObservableObject {
         container.preferences.password
     }
 
+    public func switchProfile(_ id: String) {
+        container.profileCoordinator.switchTo(id: id)
+        if let profile = container.preferences.profiles.first(where: { $0.id == id }) {
+            container.emitStatusMessage("Switched to \(profile.label)")
+        }
+    }
+
+    public func deleteProfile(_ id: String) {
+        let label = container.preferences.profiles.first(where: { $0.id == id })?.label ?? "router"
+        if container.profileCoordinator.delete(id: id) {
+            container.emitStatusMessage("Removed \(label)")
+        }
+    }
+
     public func saveConnection(host: String, username: String, password: String) {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "http://", with: "")
-            .replacingOccurrences(of: "https://", with: "")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanHost = AppPreferencesStore.normalizeHost(host)
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
         container.preferences.updateConnectionSettings(
-            host: cleanHost.isEmpty ? "192.168.1.1" : cleanHost,
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "user" : username.trimmingCharacters(in: .whitespacesAndNewlines),
+            host: cleanHost,
+            username: cleanUser.isEmpty ? "admin" : cleanUser,
             password: password
         )
-        Task {
-            await container.session.resetSession()
-            container.statusRepository.resetState()
-            container.featureFlagRepository.reset()
-            container.pollingCoordinator.triggerImmediateRefresh(includeSlow: true)
-            container.emitStatusMessage("Router connection settings updated")
-            activeSheet = nil
-        }
+        container.profileCoordinator.onRouterLoginSaved()
+        container.resetRouterCaches()
+        container.emitStatusMessage("Router connection settings updated")
+        activeSheet = nil
     }
 
     public func setPollInterval(_ seconds: Double) {
@@ -177,15 +181,6 @@ public final class SettingsHubViewModel: ObservableObject {
         switch sheet {
         case .wifi24g, .wifi5g, .wifiQr:
             runLoad { await self.container.wifiRepository.loadWifiBandDetails() }
-        case .guestWifi:
-            runLoad {
-                _ = await self.container.featureFlagRepository.load()
-                let f = self.container.featureFlagRepository.flags
-                return await self.container.wifiRepository.loadGuestWifi(
-                    load24g: f.guestWifi24gAvailable,
-                    load5g: f.guestWifi5gAvailable
-                )
-            }
         case .wifiAdvanced:
             runLoad {
                 _ = await self.container.wifiRepository.loadWifiAdvanced(band: .band24g)
@@ -193,19 +188,11 @@ public final class SettingsHubViewModel: ObservableObject {
             }
         case .wifiPower:
             runLoad { await self.container.wifiRepository.loadWifiPower411() }
-        case .wifiWps:
-            runLoad { await self.container.wifiRepository.loadWpsStatus() }
-        case .wifiSchedule:
-            runLoad { await self.container.wifiRepository.loadWifiSchedule() }
         case .mobileNetwork:
             runLoad { await self.container.mobileRepository.loadMobileAdvanced() }
-        case .apn:
-            runLoad { await self.container.mobileRepository.loadApnConfig() }
-        case .simPin:
-            runLoad { await self.container.simRepository.loadStatus() }
         case .lanDhcp:
             runLoad { await self.container.lanRepository.loadLanConfig() }
-        case .diagnosis, .connection:
+        case .connection:
             break
         }
     }
@@ -242,12 +229,6 @@ public final class SettingsHubViewModel: ObservableObject {
         }
     }
 
-    public func saveGuestWifi(band: WifiBand, config: GuestWifiBandConfig) {
-        runSave(successMsg: "Guest Wi-Fi (\(band.label)) saved") {
-            await self.container.wifiRepository.saveGuestWifi(band: band, config: config)
-        }
-    }
-
     public func saveWifiAdvanced(band: WifiBand, config: WifiAdvancedBandConfig) {
         runSave(successMsg: "\(band.label) radio settings saved") {
             await self.container.wifiRepository.saveWifiAdvanced(band: band, config: config)
@@ -257,61 +238,6 @@ public final class SettingsHubViewModel: ObservableObject {
     public func saveWifiPower411(_ level: String) {
         runSave(successMsg: "Wi-Fi TX power updated") {
             await self.container.wifiRepository.saveWifiPower411(level)
-        }
-    }
-
-    public func setWpsEnabled(band: WifiBand, enabled: Bool) {
-        runSave(successMsg: "WPS \(enabled ? "enabled" : "disabled") on \(band.label)") {
-            await self.container.wifiRepository.setWpsEnabled(band: band, enabled: enabled)
-        }
-    }
-
-    public func triggerWpsPbc(band: WifiBand) {
-        runSave(successMsg: "WPS pairing started on \(band.label) (2 min window)") {
-            await self.container.wifiRepository.triggerWpsPbc(band: band)
-        }
-    }
-
-    public func submitWpsPin(band: WifiBand, pin: String) {
-        runSave(successMsg: "WPS PIN submitted for \(band.label)") {
-            await self.container.wifiRepository.submitWpsPin(band: band, pin: pin)
-        }
-    }
-
-    public func generateRandomWpsPin(band: WifiBand) {
-        guard !sheetSaving else { return }
-        sheetSaving = true
-        sheetError = nil
-        randomWpsTask?.cancel()
-        Task {
-            let res = await container.wifiRepository.openRandomWpsPin(band: band)
-            sheetSaving = false
-            switch res {
-            case .ok(let pin):
-                randomWpsPin = pin
-                container.emitStatusMessage("Router WPS PIN active: \(pin)")
-                randomWpsTask = Task { [weak self] in
-                    for _ in 0..<24 {
-                        try? await Task.sleep(nanoseconds: 5_000_000_000)
-                        if Task.isCancelled { return }
-                        if case .ok(true) = await self?.container.wifiRepository.pollRandomWpsSuccess() {
-                            await MainActor.run {
-                                self?.randomWpsPin = nil
-                                self?.container.emitStatusMessage("WPS client connected")
-                            }
-                            return
-                        }
-                    }
-                }
-            default:
-                sheetError = res.errorMessage
-            }
-        }
-    }
-
-    public func saveWifiSchedule(_ cfg: WifiScheduleConfig) {
-        runSave(successMsg: "Wi-Fi schedule saved", dismiss: true) {
-            await self.container.wifiRepository.saveWifiSchedule(cfg)
         }
     }
 
@@ -339,42 +265,6 @@ public final class SettingsHubViewModel: ObservableObject {
         }
     }
 
-    public func saveApnBasic(selectType: String, mtu: Int, natEnabled: Bool) {
-        runSave(successMsg: "APN basic settings saved") {
-            await self.container.mobileRepository.saveApnBasic(selectType: selectType, mtu: mtu, natEnabled: natEnabled)
-        }
-    }
-
-    public func saveApnProfiles(_ profiles: [ApnProfile]) {
-        runSave(successMsg: "APN profiles saved") {
-            await self.container.mobileRepository.saveApnProfiles(profiles)
-        }
-    }
-
-    public func setSimPinLock(enabled: Bool, pin: String) {
-        runSave(successMsg: "SIM PIN lock \(enabled ? "enabled" : "disabled")") {
-            await self.container.simRepository.setPinLockEnabled(enable: enabled, pin: pin)
-        }
-    }
-
-    public func verifySimPin(_ pin: String) {
-        runSave(successMsg: "SIM PIN verified") {
-            await self.container.simRepository.verifyPin(pin)
-        }
-    }
-
-    public func changeSimPin(oldPin: String, newPin: String) {
-        runSave(successMsg: "SIM PIN changed") {
-            await self.container.simRepository.changePin(oldPin: oldPin, newPin: newPin)
-        }
-    }
-
-    public func unlockWithPuk(puk: String, newPin: String) {
-        runSave(successMsg: "SIM unlocked with PUK") {
-            await self.container.simRepository.unlockWithPuk(puk: puk, newPin: newPin)
-        }
-    }
-
     public func saveLanDhcp(_ cfg: LanConfig) {
         runSave(successMsg: "LAN & DHCP settings saved", dismiss: true) {
             await self.container.lanRepository.saveLanDhcpSettings(
@@ -387,54 +277,6 @@ public final class SettingsHubViewModel: ObservableObject {
                 primaryDns: cfg.primaryDns,
                 secondaryDns: cfg.secondaryDns
             )
-        }
-    }
-
-    public func runDiagnosis(mode: DiagnosisMode, target: String, pingCount: Int) {
-        stopDiagnosis()
-        let toolMode: NetworkToolMode = mode == .ping ? .ping : .traceroute
-        diagnosisState = DiagnosisState(mode: mode, target: target, pingCount: pingCount, isRunning: true, output: "Starting \(mode.rawValue)...")
-        diagTask = Task { [weak self] in
-            guard let self else { return }
-            let startRes = await container.systemRepository.startNetworkTool(
-                mode: toolMode,
-                target: target,
-                pingCount: pingCount
-            )
-            if !startRes.isOk {
-                diagnosisState.isRunning = false
-                diagnosisState.statusMessage = startRes.errorMessage
-                diagnosisState.output = startRes.errorMessage ?? "Failed to start test"
-                return
-            }
-
-            for _ in 0..<45 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled { return }
-                let readRes = await container.systemRepository.readNetworkToolOutput(mode: toolMode)
-                if case .ok(let text) = readRes {
-                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !text.contains("\"success\"") {
-                        diagnosisState.output = text
-                    }
-                    if text.contains("statistic") || text.contains("Network is unreachable") || text.contains("Resume") {
-                        _ = await container.systemRepository.stopNetworkTool(mode: toolMode)
-                        diagnosisState.isRunning = false
-                        return
-                    }
-                }
-            }
-            _ = await container.systemRepository.stopNetworkTool(mode: toolMode)
-            diagnosisState.isRunning = false
-        }
-    }
-
-    public func stopDiagnosis() {
-        diagTask?.cancel()
-        diagTask = nil
-        if diagnosisState.isRunning {
-            let mode: NetworkToolMode = diagnosisState.mode == .ping ? .ping : .traceroute
-            diagnosisState.isRunning = false
-            Task { _ = await container.systemRepository.stopNetworkTool(mode: mode) }
         }
     }
 

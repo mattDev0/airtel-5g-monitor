@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Airtel Monitor needs local network access to communicate with and monitor your ZLT 5G router at 192.168.1.1.</string>
+	<string>5G Router Monitor needs local network access to communicate with your ZLT 5G router on your local Wi-Fi (e.g. 192.168.1.1 or 192.168.0.1).</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIRequiredDeviceCapabilities</key>

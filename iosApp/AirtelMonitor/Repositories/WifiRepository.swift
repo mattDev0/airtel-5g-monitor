@@ -4,19 +4,35 @@ import Foundation
 public final class WifiRepository: ObservableObject {
     private let session: RouterSession
     private let writer: SettingsWriter
+    private let routerModelProvider: () -> RouterModel
 
     @Published public private(set) var config = WifiRadioConfig()
     @Published public private(set) var bandDetails = WifiBandDetails()
-    @Published public private(set) var guestWifi = GuestWifiSnapshot()
     @Published public private(set) var adv24g: WifiAdvancedBandConfig?
     @Published public private(set) var adv5g: WifiAdvancedBandConfig?
     @Published public private(set) var power411: WifiPower411Config?
-    @Published public private(set) var wps = WpsSnapshot()
-    @Published public private(set) var schedule = WifiScheduleConfig()
 
-    public init(session: RouterSession, writer: SettingsWriter) {
+    public init(
+        session: RouterSession,
+        writer: SettingsWriter,
+        routerModelProvider: @escaping () -> RouterModel = { .unknown }
+    ) {
         self.session = session
         self.writer = writer
+        self.routerModelProvider = routerModelProvider
+    }
+
+    public func reset() {
+        config = WifiRadioConfig()
+        bandDetails = WifiBandDetails()
+        adv24g = nil
+        adv5g = nil
+        power411 = nil
+    }
+
+    public static func isWifiReady(status: String, model: RouterModel) -> Bool {
+        if status == "1" { return true }
+        return !model.requiresWifiReadyFlag && status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @discardableResult
@@ -184,103 +200,6 @@ public final class WifiRepository: ObservableObject {
     }
 
     @discardableResult
-    public func loadGuestWifi(load24g: Bool = true, load5g: Bool = true) async -> RouterResult<GuestWifiSnapshot> {
-        var b24 = guestWifi.band24g
-        var b5 = guestWifi.band5g
-        var firstErr: RouterResult<GuestWifiSnapshot>?
-
-        if load24g {
-            let r = await loadGuestBand(.band24g)
-            switch r {
-            case .ok(let cfg): b24 = cfg
-            case .notLoggedIn(let msg): return .notLoggedIn(msg)
-            default: firstErr = firstErr ?? r.castFailure()
-            }
-        }
-        if load5g {
-            let r = await loadGuestBand(.band5g)
-            switch r {
-            case .ok(let cfg): b5 = cfg
-            case .notLoggedIn(let msg): return .notLoggedIn(msg)
-            default: firstErr = firstErr ?? r.castFailure()
-            }
-        }
-        let snap = GuestWifiSnapshot(band24g: b24, band5g: b5)
-        self.guestWifi = snap
-        if let firstErr, (!load24g && !load5g) == false {
-            // If all requested failed, surface the error
-            if (load24g && !load5g) || (!load24g && load5g) {
-                return firstErr
-            }
-        }
-        return .ok(snap)
-    }
-
-    private func loadGuestBand(_ band: WifiBand) async -> RouterResult<GuestWifiBandConfig> {
-        let mainRes = await session.execute(cmd: band.cmd, method: "GET", extra: ["subcmd": 0], timeoutSeconds: 5.0)
-        guard case .ok(let mainJson) = mainRes else { return mainRes.castFailure() }
-        let mainOpen = CodecHelpers.str(mainJson, "wifiOpen", fallback: "0") == "1"
-        if !mainOpen {
-            return .ok(GuestWifiBandConfig(wifiOpen: false, mainWifiOpen: false))
-        }
-        let guestRes = await session.execute(cmd: band.cmd, method: "GET", extra: ["subcmd": 1], timeoutSeconds: 5.0)
-        guard case .ok(let guestJson) = guestRes else { return guestRes.castFailure() }
-        return .ok(Self.parseGuestBand(guestJson, mainOpen: true))
-    }
-
-    @discardableResult
-    public func saveGuestWifi(band: WifiBand, config cfg: GuestWifiBandConfig) async -> RouterResult<GuestWifiBandConfig> {
-        if let preflightErr = await checkWifiInitReady() {
-            return preflightErr.castFailure()
-        }
-        if cfg.wifiOpen {
-            if let err = WifiAndLanValidators.validateSsid(cfg.ssid, forbiddenSsids: bandDetails.forbidSsids) {
-                return .badResponse(message: err, rawBody: "")
-            }
-            if let err = WifiAndLanValidators.validateWifiPassword(cfg.key, authenticationType: cfg.authenticationType, forbiddenKeys: bandDetails.forbidKeys) {
-                return .badResponse(message: err, rawBody: "")
-            }
-        }
-        let encodedSsid = CodecHelpers.encodeBase64Utf8(cfg.ssid.trimmingCharacters(in: .whitespacesAndNewlines))
-        let res = await writer.write(
-            WriteSpec<GuestWifiBandConfig>(
-                cmd: band.cmd,
-                readExtra: ["subcmd": 1],
-                buildPayload: { cur in
-                    var payload: [String: Any] = [
-                        "subcmd": 1,
-                        "wifiOpen": cfg.wifiOpen ? "1" : "0",
-                        "ssid": encodedSsid,
-                        "key": cfg.authenticationType == "0" ? CodecHelpers.str(cur, "key") : cfg.key,
-                        "authenticationType": cfg.authenticationType,
-                        "encryption": cfg.encryption,
-                        "broadcast": cfg.broadcast ? "1" : "0",
-                        "wmm": cfg.wmm ? "1" : "0"
-                    ]
-                    if !cfg.customPort.isEmpty { payload["customPort"] = cfg.customPort }
-                    return payload
-                },
-                verify: { rb in
-                    (CodecHelpers.str(rb, "wifiOpen", fallback: "0") == "1") == cfg.wifiOpen &&
-                        (!cfg.wifiOpen || CodecHelpers.str(rb, "ssid") == encodedSsid)
-                },
-                parseResult: { Self.parseGuestBand($0, mainOpen: cfg.mainWifiOpen) },
-                writeTimeoutSeconds: 20.0,
-                verifyRetries: 6,
-                verifyDelaySeconds: 1.5,
-                allowEmptyWriteReply: true
-            )
-        )
-        if case .ok(let saved) = res {
-            guestWifi = GuestWifiSnapshot(
-                band24g: band == .band24g ? saved : guestWifi.band24g,
-                band5g: band == .band5g ? saved : guestWifi.band5g
-            )
-        }
-        return res
-    }
-
-    @discardableResult
     public func loadWifiAdvanced(band: WifiBand) async -> RouterResult<WifiAdvancedBandConfig> {
         let res = await session.execute(cmd: band.advancedCmd, method: "GET", timeoutSeconds: 6.0)
         guard case .ok(let json) = res else { return res.castFailure() }
@@ -297,7 +216,13 @@ public final class WifiRepository: ObservableObject {
         guard (1...cfg.maxNumLimit).contains(cfg.maxNum) else {
             return .badResponse(message: "Max connected stations must be between 1 and \(cfg.maxNumLimit)", rawBody: "")
         }
-        let effectiveBandwidth = (band == .band5g && !cfg.dfsSwitch && cfg.bandWidth == "4") ? "3" : cfg.bandWidth
+        let model = routerModelProvider()
+        let effectiveBandwidth: String = {
+            if band == .band5g && cfg.bandWidth == "4" && (!cfg.dfsSwitch || !model.supports160Mhz5g) {
+                return "3"
+            }
+            return cfg.bandWidth
+        }()
 
         let res = await writer.write(
             WriteSpec<WifiAdvancedBandConfig>(
@@ -376,172 +301,10 @@ public final class WifiRepository: ObservableObject {
         return res
     }
 
-    @discardableResult
-    public func loadWpsStatus() async -> RouterResult<WpsSnapshot> {
-        let r24 = await session.execute(cmd: 132, method: "GET", extra: ["subcmd": 0], timeoutSeconds: 5.0)
-        let r5 = await session.execute(cmd: 132, method: "GET", extra: ["subcmd": 1], timeoutSeconds: 5.0)
-        let w24 = r24.getOrNull()
-        let w5 = r5.getOrNull()
-        if w24 == nil && w5 == nil {
-            return r24.isOk ? r5.castFailure() : r24.castFailure()
-        }
-        let main24 = (await session.execute(cmd: 2, method: "GET", extra: ["subcmd": 0], timeoutSeconds: 5.0)).getOrNull()
-        let main5 = (await session.execute(cmd: 211, method: "GET", extra: ["subcmd": 0], timeoutSeconds: 5.0)).getOrNull()
-        let open24 = CodecHelpers.nonBlankStr(main24 ?? [:], "wifiOpen") ?? CodecHelpers.nonBlankStr(w24 ?? [:], "wifiOpen") ?? "1"
-        let open5 = CodecHelpers.nonBlankStr(main5 ?? [:], "wifiOpen") ?? CodecHelpers.nonBlankStr(w5 ?? [:], "wifiOpen") ?? "1"
-
-        let snap = WpsSnapshot(
-            band24g: WpsBandStatus(
-                enabled: CodecHelpers.str(w24 ?? [:], "wlan2g_wps_switch", fallback: "0") == "1",
-                wifiOpen: open24 == "1",
-                authType: CodecHelpers.firstNonBlank(main24 ?? [:], keys: ["authenticationType"], defaultValue: "2"),
-                visibleBroadcast: CodecHelpers.str(main24 ?? [:], "broadcast", fallback: "1") != "0"
-            ),
-            band5g: WpsBandStatus(
-                enabled: CodecHelpers.str(w5 ?? [:], "wlan5g_wps_switch", fallback: "0") == "1",
-                wifiOpen: open5 == "1",
-                authType: CodecHelpers.firstNonBlank(main5 ?? [:], keys: ["authenticationType"], defaultValue: "2"),
-                visibleBroadcast: CodecHelpers.str(main5 ?? [:], "broadcast", fallback: "1") != "0"
-            )
-        )
-        self.wps = snap
-        return .ok(snap)
-    }
-
-    @discardableResult
-    public func setWpsEnabled(band: WifiBand, enabled: Bool) async -> RouterResult<WpsSnapshot> {
-        if let err = await checkWifiInitReady() { return err.castFailure() }
-        let keyName = (band == .band24g) ? "wlan2g_wps_switch" : "wlan5g_wps_switch"
-        let sub = (band == .band24g) ? 0 : 1
-        let val = enabled ? "1" : "0"
-        let res = await writer.write(
-            WriteSpec<Unit>(
-                cmd: 132,
-                readExtra: ["subcmd": sub],
-                buildPayload: { _ in ["subcmd": sub, keyName: val] },
-                verify: { rb in CodecHelpers.str(rb, keyName) == val },
-                parseResult: { _ in Unit() },
-                writeTimeoutSeconds: 18.0,
-                verifyRetries: 5,
-                verifyDelaySeconds: 1.5,
-                allowEmptyWriteReply: true
-            )
-        )
-        if !res.isOk { return res.castFailure() }
-        return await loadWpsStatus()
-    }
-
-    public func triggerWpsPbc(band: WifiBand) async -> RouterResult<Unit> {
-        let sub = (band == .band24g) ? 2 : 3
-        return await writer.write(
-            WriteSpec<Unit>(
-                cmd: 243,
-                buildPayload: { _ in ["subcmd": sub] },
-                verify: { _ in true },
-                parseResult: { _ in Unit() },
-                skipPreRead: true,
-                skipVerifyRead: true,
-                postAccepted: { $0["success"] as? Bool == true || CodecHelpers.str($0, "message") == "0" }
-            )
-        )
-    }
-
-    public func submitWpsPin(band: WifiBand, pin: String) async -> RouterResult<Unit> {
-        if let err = Phase71Validators.validateWpsPin(pin) {
-            return .badResponse(message: err, rawBody: "")
-        }
-        let sub = (band == .band24g) ? 0 : 1
-        let clean = pin.trimmingCharacters(in: .whitespacesAndNewlines)
-        return await writer.write(
-            WriteSpec<Unit>(
-                cmd: 243,
-                buildPayload: { _ in ["subcmd": sub, "wpsPin": clean] },
-                verify: { _ in true },
-                parseResult: { _ in Unit() },
-                skipPreRead: true,
-                skipVerifyRead: true,
-                postAccepted: { $0["success"] as? Bool == true }
-            )
-        )
-    }
-
-    public func openRandomWpsPin(band: WifiBand) async -> RouterResult<String> {
-        let sub = (band == .band24g) ? 0 : 1
-        return await writer.write(
-            WriteSpec<String>(
-                cmd: 244,
-                buildPayload: { _ in ["subcmd": sub] },
-                verify: { _ in true },
-                parseResult: { CodecHelpers.str($0, "random_ping") },
-                skipPreRead: true,
-                skipVerifyRead: true,
-                postAccepted: { !CodecHelpers.str($0, "random_ping").isEmpty }
-            )
-        )
-    }
-
-    public func pollRandomWpsSuccess() async -> RouterResult<Bool> {
-        let res = await session.execute(cmd: 325, method: "GET", timeoutSeconds: 5.0)
-        guard case .ok(let json) = res else { return res.castFailure() }
-        if CodecHelpers.str(json, "wps_is_success_state") == "1" {
-            _ = await writer.write(
-                WriteSpec<Unit>(
-                    cmd: 325,
-                    buildPayload: { _ in ["wps_is_success_state": "0"] },
-                    verify: { _ in true },
-                    parseResult: { _ in Unit() },
-                    skipPreRead: true,
-                    skipVerifyRead: true
-                )
-            )
-            return .ok(true)
-        }
-        return .ok(false)
-    }
-
-    @discardableResult
-    public func loadWifiSchedule() async -> RouterResult<WifiScheduleConfig> {
-        let res = await session.execute(cmd: 503, method: "GET", timeoutSeconds: 5.0)
-        guard case .ok(let json) = res else { return res.castFailure() }
-        let cfg = Self.parseSchedule(json)
-        self.schedule = cfg
-        return .ok(cfg)
-    }
-
-    @discardableResult
-    public func saveWifiSchedule(_ cfg: WifiScheduleConfig) async -> RouterResult<WifiScheduleConfig> {
-        let res = await writer.write(
-            WriteSpec<WifiScheduleConfig>(
-                cmd: 503,
-                buildPayload: { _ in
-                    var payload: [String: Any] = ["wifiSwitch": cfg.enabled ? "1" : "0"]
-                    if cfg.enabled {
-                        payload["wifi_on_start_hour"] = "\(cfg.onHour)"
-                        payload["wifi_on_start_min"] = "\(cfg.onMinute)"
-                        payload["wifi_off_start_hour"] = "\(cfg.offHour)"
-                        payload["wifi_off_start_min"] = "\(cfg.offMinute)"
-                    }
-                    return payload
-                },
-                verify: { rb in
-                    let p = Self.parseSchedule(rb)
-                    return p.enabled == cfg.enabled &&
-                        (!cfg.enabled || (p.onHour == cfg.onHour && p.offHour == cfg.offHour))
-                },
-                parseResult: { Self.parseSchedule($0) },
-                verifyRetries: 3,
-                verifyDelaySeconds: 1.0,
-                skipPreRead: true
-            )
-        )
-        if case .ok(let saved) = res { self.schedule = saved }
-        return res
-    }
-
     private func checkWifiInitReady() async -> RouterResult<Unit>? {
         let res = await session.execute(cmd: 417, method: "GET", timeoutSeconds: 5.0)
         guard case .ok(let json) = res else { return res.castFailure() }
-        if CodecHelpers.str(json, "wifiStatus") != "1" {
+        if !Self.isWifiReady(status: CodecHelpers.str(json, "wifiStatus"), model: routerModelProvider()) {
             return .badResponse(message: "Wi-Fi radio is still initializing; please retry in a moment.", rawBody: "")
         }
         return nil
@@ -551,20 +314,6 @@ public final class WifiRepository: ObservableObject {
         raw.split(whereSeparator: { $0 == "," || $0 == ";" })
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-    }
-
-    private static func parseGuestBand(_ json: [String: Any], mainOpen: Bool) -> GuestWifiBandConfig {
-        GuestWifiBandConfig(
-            wifiOpen: CodecHelpers.str(json, "wifiOpen", fallback: "0") == "1",
-            ssid: CodecHelpers.decodeBase64Utf8(CodecHelpers.str(json, "ssid")),
-            key: CodecHelpers.str(json, "key"),
-            authenticationType: CodecHelpers.firstNonBlank(json, keys: ["authenticationType"], defaultValue: "2"),
-            encryption: CodecHelpers.firstNonBlank(json, keys: ["encryption"], defaultValue: "1"),
-            broadcast: CodecHelpers.str(json, "broadcast", fallback: "1") != "0",
-            wmm: CodecHelpers.str(json, "wmm", fallback: "1") != "0",
-            mainWifiOpen: mainOpen,
-            customPort: CodecHelpers.str(json, "customPort")
-        )
     }
 
     private static func parseWifiAdvanced(_ json: [String: Any], band: WifiBand) -> WifiAdvancedBandConfig {
@@ -584,16 +333,6 @@ public final class WifiRepository: ObservableObject {
             dfsSwitch: CodecHelpers.str(json, "dfs_switch") == "1",
             clientStaReadOnly: CodecHelpers.str(json, "clientStaReadOnly") == "1",
             staLimitPrompt: CodecHelpers.str(json, "staLimitPrompt")
-        )
-    }
-
-    private static func parseSchedule(_ json: [String: Any]) -> WifiScheduleConfig {
-        WifiScheduleConfig(
-            enabled: CodecHelpers.str(json, "wifiSwitch") == "1",
-            onHour: Int(CodecHelpers.str(json, "wifi_on_start_hour")) ?? 7,
-            onMinute: Int(CodecHelpers.str(json, "wifi_on_start_min")) ?? 0,
-            offHour: Int(CodecHelpers.str(json, "wifi_off_start_hour")) ?? 23,
-            offMinute: Int(CodecHelpers.str(json, "wifi_off_start_min")) ?? 0
         )
     }
 }

@@ -43,7 +43,7 @@ public struct RouterCredentials: Sendable, Equatable {
     }
 }
 
-/// Persisted settings + Keychain credential storage + legacy SettingsStore migration.
+/// Persisted settings + per-router profiles + Keychain credential storage + legacy single-router migration.
 @MainActor
 public final class AppPreferencesStore: ObservableObject {
     public static let shared = AppPreferencesStore()
@@ -63,11 +63,15 @@ public final class AppPreferencesStore: ObservableObject {
         static let signalThresholdDbm = "settings_signal_threshold_dbm"
         static let alertMonthlyLimitPct = "settings_alert_monthly_limit_pct"
         static let keychainAccount = "router_admin_password"
+        static let routerProfiles = "settings_router_profiles"
+        static let activeRouterProfile = "settings_active_router_profile"
     }
 
     private let defaults: UserDefaults
     private let keychain: KeychainStoring
 
+    @Published public private(set) var profiles: [RouterProfile]
+    @Published public private(set) var activeProfileId: String
     @Published public private(set) var routerHost: String
     @Published public private(set) var username: String
     @Published public private(set) var password: String
@@ -82,6 +86,10 @@ public final class AppPreferencesStore: ObservableObject {
     @Published public private(set) var deviceAliases: [String: String]
     @Published public private(set) var dailyUsageEntries: [DailyUsageEntry]
 
+    public var activeProfile: RouterProfile? {
+        profiles.first(where: { $0.id == activeProfileId }) ?? profiles.first
+    }
+
     public init(
         defaults: UserDefaults = .standard,
         keychain: KeychainStoring = SystemKeychainStore()
@@ -90,36 +98,62 @@ public final class AppPreferencesStore: ObservableObject {
         self.keychain = keychain
 
         let hostRaw = defaults.string(forKey: Keys.routerHost)
-        self.routerHost = Self.normalizeHost(hostRaw ?? "192.168.1.1")
+        let defaultHost = Self.normalizeHost(hostRaw ?? "192.168.1.1")
         let userRaw = defaults.string(forKey: Keys.username)
-        self.username = (userRaw?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let defaultUser = (userRaw?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? userRaw!.trimmingCharacters(in: .whitespacesAndNewlines)
             : "user"
 
         // Migrate any legacy UserDefaults plaintext password into Keychain on init.
         let legacyPw = defaults.string(forKey: Keys.legacyPassword)
-        var keychainPw = keychain.readPassword(account: Keys.keychainAccount)
+        var legacyKeychainPw = keychain.readPassword(account: Keys.keychainAccount)
         var migratedLegacy = false
         if let legacyPw, !legacyPw.isEmpty {
-            if keychainPw == nil || keychainPw?.isEmpty == true {
+            if legacyKeychainPw == nil || legacyKeychainPw?.isEmpty == true {
                 keychain.savePassword(legacyPw, account: Keys.keychainAccount)
-                keychainPw = legacyPw
+                legacyKeychainPw = legacyPw
             }
             defaults.removeObject(forKey: Keys.legacyPassword)
             migratedLegacy = true
         }
 
-        let resolvedPw = keychainPw ?? ""
-        self.password = resolvedPw
-
         let storedHasPw = defaults.object(forKey: Keys.hasSavedPassword) as? Bool
-        let effectiveHasPw = storedHasPw ?? !resolvedPw.isEmpty
+        let legacyEffectiveHasPw = storedHasPw ?? !(legacyKeychainPw ?? "").isEmpty
+
+        // Load or migrate multi-router profile list.
+        var loadedProfiles = RouterProfiles.decode(defaults.string(forKey: Keys.routerProfiles))
+        if loadedProfiles.isEmpty {
+            loadedProfiles = [
+                RouterProfile(
+                    id: RouterProfiles.legacyId,
+                    routerOperator: .unknown,
+                    model: .unknown,
+                    host: defaultHost,
+                    username: defaultUser,
+                    hasPassword: legacyEffectiveHasPw
+                )
+            ]
+            defaults.set(RouterProfiles.encode(loadedProfiles), forKey: Keys.routerProfiles)
+        }
+        let storedActiveId = defaults.string(forKey: Keys.activeRouterProfile)
+        let resolvedActive = loadedProfiles.first(where: { $0.id == storedActiveId }) ?? loadedProfiles[0]
+        if storedActiveId != resolvedActive.id {
+            defaults.set(resolvedActive.id, forKey: Keys.activeRouterProfile)
+        }
+
+        self.profiles = loadedProfiles
+        self.activeProfileId = resolvedActive.id
+        self.routerHost = resolvedActive.host
+        self.username = resolvedActive.username
+
+        let activePw = keychain.readPassword(account: Self.keychainAccount(for: resolvedActive.id)) ?? ""
+        self.password = activePw
+        let effectiveHasPw = resolvedActive.hasPassword || !activePw.isEmpty
         self.hasSavedPassword = effectiveHasPw
         if storedHasPw == nil && effectiveHasPw {
             defaults.set(true, forKey: Keys.hasSavedPassword)
         }
 
-        // Phase 7.2 parity: upgrading installs with saved credentials skip onboarding.
         let storedOnboarding = defaults.object(forKey: Keys.onboardingCompleted) as? Bool
         let hadLegacyInstall = hostRaw != nil || userRaw != nil || migratedLegacy
         let effectiveOnboarding = storedOnboarding ?? (effectiveHasPw || hadLegacyInstall)
@@ -133,21 +167,14 @@ public final class AppPreferencesStore: ObservableObject {
 
         self.themePreference = ThemePreference(rawValue: defaults.string(forKey: Keys.themePreference) ?? "") ?? .system
         self.speedUnitPreference = SpeedUnitPreference(rawValue: defaults.string(forKey: Keys.speedUnit) ?? "") ?? .mbps
-        self.maskSensitiveInfo = defaults.object(forKey: Keys.maskSensitive) as? Bool ?? false
+        self.maskSensitiveInfo = defaults.object(forKey: Keys.maskSensitive) as? Bool ?? true
         let threshold = defaults.object(forKey: Keys.signalThresholdDbm) as? Int ?? -100
         self.signalThresholdDbm = min(max(threshold, -130), -60)
         let pct = defaults.object(forKey: Keys.alertMonthlyLimitPct) as? Int ?? 90
         self.alertMonthlyLimitPct = min(max(pct, 50), 100)
 
         self.deviceAliases = defaults.dictionary(forKey: Keys.deviceAliases) as? [String: String] ?? [:]
-
-        if let jsonStr = defaults.string(forKey: Keys.dailyUsageJson),
-           let data = jsonStr.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([DailyUsageEntry].self, from: data) {
-            self.dailyUsageEntries = decoded.sorted { $0.dateIso < $1.dateIso }
-        } else {
-            self.dailyUsageEntries = []
-        }
+        self.dailyUsageEntries = Self.loadDailyUsage(defaults: defaults, profileId: resolvedActive.id)
     }
 
     public var currentCredentials: RouterCredentials {
@@ -158,6 +185,84 @@ public final class AppPreferencesStore: ObservableObject {
         )
     }
 
+    /// Saves a router login from onboarding/setup into the matching or new profile and activates it.
+    @discardableResult
+    public func saveRouterLogin(
+        host: String,
+        username: String,
+        password: String,
+        model: RouterModel = .unknown
+    ) -> String {
+        let cleanHost = Self.normalizeHost(host)
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalUser = cleanUser.isEmpty ? "admin" : cleanUser
+
+        let activeIsSetUp = onboardingCompleted && (activeProfile?.hasPassword == true)
+        let result = RouterProfiles.upsertLogin(
+            profiles: profiles,
+            activeId: activeProfileId,
+            activeIsSetUp: activeIsSetUp,
+            host: cleanHost,
+            username: finalUser,
+            model: model
+        )
+        profiles = result.profiles
+        activeProfileId = result.activeId
+        keychain.savePassword(password, account: Self.keychainAccount(for: result.activeId))
+
+        defaults.set(RouterProfiles.encode(profiles), forKey: Keys.routerProfiles)
+        defaults.set(activeProfileId, forKey: Keys.activeRouterProfile)
+        syncFlatFieldsFromActiveProfile()
+        setOnboardingCompleted(true)
+        return result.activeId
+    }
+
+    public func setActiveProfile(_ id: String) {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        guard activeProfileId != id else { return }
+        activeProfileId = id
+        defaults.set(id, forKey: Keys.activeRouterProfile)
+        syncFlatFieldsFromActiveProfile()
+    }
+
+    public func updateProfileDetection(id: String, routerOperator: RouterOperator, model: RouterModel) {
+        guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+        var p = profiles[idx]
+        var changed = false
+        if routerOperator != .unknown && p.routerOperator != routerOperator {
+            p.routerOperator = routerOperator
+            changed = true
+        }
+        if model != .unknown && p.model != model {
+            p.model = model
+            changed = true
+        }
+        guard changed else { return }
+        profiles[idx] = p
+        defaults.set(RouterProfiles.encode(profiles), forKey: Keys.routerProfiles)
+    }
+
+    /// Removes a saved router and its stored Keychain password and daily usage history.
+    /// Refuses to remove the last remaining profile.
+    @discardableResult
+    public func deleteProfile(id: String) -> Bool {
+        guard profiles.count > 1,
+              let idx = profiles.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        profiles.remove(at: idx)
+        keychain.deletePassword(account: Self.keychainAccount(for: id))
+        defaults.removeObject(forKey: Self.dailyUsageKey(for: id))
+        if activeProfileId == id {
+            activeProfileId = profiles[0].id
+        }
+        defaults.set(RouterProfiles.encode(profiles), forKey: Keys.routerProfiles)
+        defaults.set(activeProfileId, forKey: Keys.activeRouterProfile)
+        syncFlatFieldsFromActiveProfile()
+        return true
+    }
+
+    /// Updates the currently active profile's host/username/password directly.
     public func updateConnectionSettings(
         host: String,
         username: String,
@@ -167,23 +272,40 @@ public final class AppPreferencesStore: ObservableObject {
     ) {
         let cleanHost = Self.normalizeHost(host)
         let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.routerHost = cleanHost
-        self.username = cleanUser.isEmpty ? "root" : cleanUser
-        defaults.set(self.routerHost, forKey: Keys.routerHost)
-        defaults.set(self.username, forKey: Keys.username)
+        let finalUser = cleanUser.isEmpty ? "root" : cleanUser
 
+        if let idx = profiles.firstIndex(where: { $0.id == activeProfileId }) {
+            let hostChanged = profiles[idx].host.caseInsensitiveCompare(cleanHost) != .orderedSame
+            profiles[idx].host = cleanHost
+            profiles[idx].username = finalUser
+            if hostChanged {
+                profiles[idx].routerOperator = .unknown
+                profiles[idx].model = .unknown
+            }
+            if let pw = password {
+                profiles[idx].hasPassword = !pw.isEmpty
+            }
+            defaults.set(RouterProfiles.encode(profiles), forKey: Keys.routerProfiles)
+        }
+
+        let account = Self.keychainAccount(for: activeProfileId)
         if let pw = password {
             self.password = pw
             if pw.isEmpty {
-                keychain.deletePassword(account: Keys.keychainAccount)
+                keychain.deletePassword(account: account)
                 self.hasSavedPassword = false
                 defaults.set(false, forKey: Keys.hasSavedPassword)
             } else {
-                keychain.savePassword(pw, account: Keys.keychainAccount)
+                keychain.savePassword(pw, account: account)
                 self.hasSavedPassword = true
                 defaults.set(true, forKey: Keys.hasSavedPassword)
             }
         }
+
+        self.routerHost = cleanHost
+        self.username = finalUser
+        defaults.set(cleanHost, forKey: Keys.routerHost)
+        defaults.set(finalUser, forKey: Keys.username)
 
         if let poll = pollIntervalSeconds {
             let clamped = min(max(poll, 0.5), 10.0)
@@ -293,12 +415,42 @@ public final class AppPreferencesStore: ObservableObject {
         persistDailyUsage([])
     }
 
+    private func syncFlatFieldsFromActiveProfile() {
+        guard let active = activeProfile else { return }
+        self.routerHost = active.host
+        self.username = active.username
+        let pw = keychain.readPassword(account: Self.keychainAccount(for: active.id)) ?? ""
+        self.password = pw
+        self.hasSavedPassword = active.hasPassword || !pw.isEmpty
+        defaults.set(active.host, forKey: Keys.routerHost)
+        defaults.set(active.username, forKey: Keys.username)
+        defaults.set(self.hasSavedPassword, forKey: Keys.hasSavedPassword)
+        self.dailyUsageEntries = Self.loadDailyUsage(defaults: defaults, profileId: active.id)
+    }
+
     private func persistDailyUsage(_ entries: [DailyUsageEntry]) {
         self.dailyUsageEntries = entries
         if let data = try? JSONEncoder().encode(entries),
            let str = String(data: data, encoding: .utf8) {
-            defaults.set(str, forKey: Keys.dailyUsageJson)
+            defaults.set(str, forKey: Self.dailyUsageKey(for: activeProfileId))
         }
+    }
+
+    private static func loadDailyUsage(defaults: UserDefaults, profileId: String) -> [DailyUsageEntry] {
+        guard let jsonStr = defaults.string(forKey: dailyUsageKey(for: profileId)),
+              let data = jsonStr.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([DailyUsageEntry].self, from: data) else {
+            return []
+        }
+        return decoded.sorted { $0.dateIso < $1.dateIso }
+    }
+
+    public static func keychainAccount(for profileId: String) -> String {
+        profileId == RouterProfiles.legacyId ? Keys.keychainAccount : "\(Keys.keychainAccount)__\(profileId)"
+    }
+
+    private static func dailyUsageKey(for profileId: String) -> String {
+        profileId == RouterProfiles.legacyId ? Keys.dailyUsageJson : "\(Keys.dailyUsageJson)__\(profileId)"
     }
 
     public nonisolated static func normalizeHost(_ raw: String) -> String {

@@ -4,9 +4,6 @@ import Combine
 public enum ActiveSystemSheet: String, Identifiable {
     case scheduledReboot
     case logs
-    case changePassword
-    case routerTime
-    case wanLinkDetect
     public var id: String { rawValue }
 }
 
@@ -14,6 +11,7 @@ public enum ActiveSystemSheet: String, Identifiable {
 public final class SystemToolsViewModel: ObservableObject {
     private let container: AppContainer
     private var cancellables: Set<AnyCancellable> = []
+    private var diagTask: Task<Void, Never>?
 
     @Published public private(set) var isLoading = false
     @Published public private(set) var aboutInfo = RouterAboutInfo()
@@ -21,17 +19,13 @@ public final class SystemToolsViewModel: ObservableObject {
     @Published public private(set) var revealedFields: Set<String> = []
     @Published public private(set) var featureFlags = RouterFeatureFlags()
 
-    @Published public private(set) var selfCheck: SelfCheckResult?
-    @Published public private(set) var selfCheckLoading = false
-    @Published public private(set) var selfCheckError: String?
-
     @Published public private(set) var logs: [LogEntry] = []
     @Published public private(set) var logSettings = LogSettings()
+    @Published public private(set) var logSettingsAccessDenied = false
     @Published public private(set) var logsLoading = false
     @Published public private(set) var scheduledReboot = ScheduledRebootConfig()
-    @Published public private(set) var timeConfig = RouterTimeConfig()
-    @Published public private(set) var wanLinkDetect = WanLinkDetectConfig()
     @Published public private(set) var speedTestProgress = SpeedTestProgress()
+    @Published public private(set) var diagnosisState = DiagnosisState()
 
     @Published public private(set) var sheetBusy = false
     @Published public var sheetError: String?
@@ -53,6 +47,17 @@ public final class SystemToolsViewModel: ObservableObject {
         container.featureFlagRepository.objectWillChange
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
             .store(in: &cancellables)
+        container.preferences.$activeProfileId
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.logSettingsAccessDenied = false
+                    self?.stopDiagnosis()
+                    self?.diagnosisState = DiagnosisState()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func sync() {
@@ -60,9 +65,6 @@ public final class SystemToolsViewModel: ObservableObject {
         logs = container.systemRepository.logs
         logSettings = container.systemRepository.logSettings
         scheduledReboot = container.systemRepository.scheduledReboot
-        timeConfig = container.systemRepository.timeConfig
-        wanLinkDetect = container.systemRepository.wanLinkDetect
-        selfCheck = container.systemRepository.lastSelfCheck
         speedTestProgress = container.speedTestRunner.progress
         maskSensitive = container.preferences.maskSensitiveInfo
         featureFlags = container.featureFlagRepository.flags
@@ -74,7 +76,6 @@ public final class SystemToolsViewModel: ObservableObject {
             _ = await container.featureFlagRepository.load()
             _ = await container.systemRepository.loadAboutInfo()
             _ = await container.systemRepository.loadScheduledReboot()
-            _ = await container.systemRepository.loadTimeConfig()
             isLoading = false
         }
     }
@@ -87,25 +88,83 @@ public final class SystemToolsViewModel: ObservableObject {
         }
     }
 
-    public func runSelfCheck() {
-        guard !selfCheckLoading else { return }
-        selfCheckLoading = true
-        selfCheckError = nil
-        Task {
-            let res = await container.systemRepository.runSelfCheck()
-            selfCheckLoading = false
-            if !res.isOk {
-                selfCheckError = res.errorMessage
-            }
-        }
-    }
-
     public func startSpeedTest() {
         container.speedTestRunner.start()
     }
 
     public func cancelSpeedTest() {
         container.speedTestRunner.cancel()
+    }
+
+    public func runDiagnosis(mode: DiagnosisMode, target: String, pingCount: Int) {
+        stopDiagnosis()
+        let toolMode: NetworkToolMode = mode == .ping ? .ping : .traceroute
+        diagnosisState = DiagnosisState(
+            mode: mode,
+            target: target,
+            pingCount: pingCount,
+            isRunning: true,
+            output: "Starting \(mode.rawValue)..."
+        )
+        diagTask = Task { [weak self] in
+            guard let self else { return }
+            let startRes = await container.systemRepository.startNetworkTool(
+                mode: toolMode,
+                target: target,
+                pingCount: pingCount
+            )
+            if !startRes.isOk {
+                diagnosisState.isRunning = false
+                diagnosisState.statusMessage = startRes.errorMessage
+                diagnosisState.output = startRes.errorMessage ?? "Failed to start test"
+                return
+            }
+
+            var pollCount = 0
+            for _ in 0..<45 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                pollCount += 1
+                let readRes = await container.systemRepository.readNetworkToolOutput(mode: toolMode)
+                if case .ok(let text) = readRes {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        diagnosisState.output = trimmed
+                    }
+                    if toolMode == .ping {
+                        if trimmed.contains("statistic") || trimmed.contains("packets transmitted") ||
+                            trimmed.contains("Network is unreachable") || trimmed.contains("bad address") {
+                            _ = await container.systemRepository.stopNetworkTool(mode: .ping)
+                            diagnosisState.isRunning = false
+                            return
+                        }
+                    } else if pollCount > 1 {
+                        // Skip pollCount == 1 so traceroute has time to start before checking stopped flag.
+                        let stillRunning = await container.systemRepository.isTraceRunning()
+                        if !stillRunning {
+                            if case .ok(let finalOut) = await container.systemRepository.readNetworkToolOutput(mode: .traceroute),
+                               !finalOut.isEmpty {
+                                diagnosisState.output = finalOut
+                            }
+                            diagnosisState.isRunning = false
+                            return
+                        }
+                    }
+                }
+            }
+            _ = await container.systemRepository.stopNetworkTool(mode: toolMode)
+            diagnosisState.isRunning = false
+        }
+    }
+
+    public func stopDiagnosis() {
+        diagTask?.cancel()
+        diagTask = nil
+        if diagnosisState.isRunning {
+            let mode: NetworkToolMode = diagnosisState.mode == .ping ? .ping : .traceroute
+            diagnosisState.isRunning = false
+            Task { _ = await container.systemRepository.stopNetworkTool(mode: mode) }
+        }
     }
 
     public func openSheet(_ sheet: ActiveSystemSheet) {
@@ -115,19 +174,18 @@ public final class SystemToolsViewModel: ObservableObject {
         case .logs:
             logsLoading = true
             Task {
-                _ = await container.systemRepository.loadLogSettings()
+                let settingsRes = await container.systemRepository.loadLogSettings()
+                if case .limitedAccess = settingsRes {
+                    logSettingsAccessDenied = true
+                } else if settingsRes.isOk {
+                    logSettingsAccessDenied = false
+                }
                 let res = await container.systemRepository.loadSystemLogs()
                 logsLoading = false
                 if !res.isOk { sheetError = res.errorMessage }
             }
         case .scheduledReboot:
             Task { _ = await container.systemRepository.loadScheduledReboot() }
-        case .routerTime:
-            Task { _ = await container.systemRepository.loadTimeConfig() }
-        case .wanLinkDetect:
-            Task { _ = await container.systemRepository.loadWanLinkDetect() }
-        case .changePassword:
-            break
         }
     }
 
@@ -149,34 +207,6 @@ public final class SystemToolsViewModel: ObservableObject {
         }
     }
 
-    public func saveTimeConfig(timezone: String, ntpEnabled: Bool, server1: String, server2: String) {
-        runSheetSave(successMsg: "Router time settings saved", dismiss: true) {
-            await self.container.systemRepository.saveTimeConfig(timezone: timezone, ntpEnabled: ntpEnabled, server1: server1, server2: server2)
-        }
-    }
-
-    public func syncClientTime() {
-        runSheetSave(successMsg: "Router clock synced to device") {
-            await self.container.systemRepository.syncClientTime()
-        }
-    }
-
-    public func saveWanLinkDetect(_ cfg: WanLinkDetectConfig) {
-        runSheetSave(successMsg: "WAN link detection saved", dismiss: true) {
-            await self.container.systemRepository.saveWanLinkDetect(cfg, flags: self.featureFlags)
-        }
-    }
-
-    public func changeAdminPassword(oldPassword: String, newPassword: String, confirmPassword: String) {
-        runSheetSave(successMsg: "Router admin password updated", dismiss: true) {
-            await self.container.systemRepository.changeAdminPassword(
-                oldPassword: oldPassword,
-                newPassword: newPassword,
-                confirmPassword: confirmPassword
-            )
-        }
-    }
-
     public func rebootRouter() {
         sheetBusy = true
         Task {
@@ -187,20 +217,6 @@ public final class SystemToolsViewModel: ObservableObject {
                 container.statusRepository.resetState()
             } else {
                 container.emitStatusMessage(res.errorMessage ?? "Reboot failed")
-            }
-        }
-    }
-
-    public func factoryReset() {
-        sheetBusy = true
-        Task {
-            let res = await container.systemRepository.factoryReset()
-            sheetBusy = false
-            if res.isOk {
-                container.emitStatusMessage("Factory reset triggered")
-                container.statusRepository.resetState()
-            } else {
-                container.emitStatusMessage(res.errorMessage ?? "Factory reset failed")
             }
         }
     }

@@ -107,7 +107,7 @@ jobs:
             TAG="v$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Build/Products/Release-iphoneos/AirtelMonitor.app/Info.plist)-ios"
           fi
           gh release create "$TAG" build/AirtelMonitor.ipa \
-            --title "Airtel 5G Monitor for iOS ($TAG)" \
-            --notes "Native SwiftUI iOS companion build for Airtel 5G (ZLT X17M / W304VA PRO). Installable via AltStore, SideStore, Sideloadly, or TrollStore." \
+            --title "5G Router Monitor for iOS ($TAG)" \
+            --notes "Native SwiftUI iOS companion build for ZLT 5G routers (Airtel ZLT X17M / W304VA PRO, MTN ZLT X20, MTN ZLT X17U / W154R PLUS). Installable via AltStore, SideStore, Sideloadly, or TrollStore." \
             --draft=false \
             --prerelease=false || gh release upload "$TAG" build/AirtelMonitor.ipa --clobber

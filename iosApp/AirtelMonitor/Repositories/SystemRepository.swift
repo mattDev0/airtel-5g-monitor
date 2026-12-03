@@ -14,35 +14,57 @@ public final class SystemRepository: ObservableObject {
     private let session: RouterSession
     private let writer: SettingsWriter
     private let preferences: AppPreferencesStore
+    private let routerModelProvider: () -> RouterModel
 
     @Published public private(set) var aboutInfo = RouterAboutInfo()
     @Published public private(set) var logs: [LogEntry] = []
     @Published public private(set) var logSettings = LogSettings()
     @Published public private(set) var scheduledReboot = ScheduledRebootConfig()
-    @Published public private(set) var timeConfig = RouterTimeConfig()
-    @Published public private(set) var wanLinkDetect = WanLinkDetectConfig()
-    @Published public private(set) var lastSelfCheck: SelfCheckResult?
 
-    public init(session: RouterSession, writer: SettingsWriter, preferences: AppPreferencesStore) {
+    public init(
+        session: RouterSession,
+        writer: SettingsWriter,
+        preferences: AppPreferencesStore,
+        routerModelProvider: @escaping () -> RouterModel = { .unknown }
+    ) {
         self.session = session
         self.writer = writer
         self.preferences = preferences
+        self.routerModelProvider = routerModelProvider
+    }
+
+    public func reset() {
+        aboutInfo = RouterAboutInfo()
+        logs = []
+        logSettings = LogSettings()
+        scheduledReboot = ScheduledRebootConfig()
     }
 
     @discardableResult
     public func loadAboutInfo() async -> RouterResult<RouterAboutInfo> {
         let r207 = await session.execute(cmd: 207, method: "GET")
         let r133 = await session.execute(cmd: 133, method: "GET")
+        let r113 = await session.execute(cmd: 113, method: "GET")
         let r1018 = await session.execute(cmd: 1018, method: "GET")
         if case .notLoggedIn(let msg) = r207 { return .notLoggedIn(msg) }
-        guard r207.isOk || r133.isOk else { return r207.castFailure() }
+        guard r207.isOk || r133.isOk || r113.isOk else { return r207.castFailure() }
 
         let j207 = r207.getOrNull() ?? [:]
         let j133 = r133.getOrNull() ?? [:]
+        let j113 = r113.getOrNull() ?? [:]
         let row1018 = r1018.getOrNull().flatMap { RouterParsers.parseLatestChartRow($0) } ?? [:]
 
+        func pick(_ keys: [String], defaultValue: String = "-") -> String {
+            for key in keys {
+                if let v = CodecHelpers.nonBlankStr(j207, key) { return v }
+                if let v = CodecHelpers.nonBlankStr(j133, key) { return v }
+                if let v = CodecHelpers.nonBlankStr(j113, key) { return v }
+            }
+            return defaultValue
+        }
+
         let hw = RouterParsers.parseHardwareMetrics(chartRow: row1018, deviceInfo207: j207)
-        let rawUptime = CodecHelpers.firstNonBlank(j133, keys: ["up_time", "uptime", "sys_uptime"], defaultValue: "")
+        let rawUptime = pick(["uptime", "up_time", "sys_uptime"], defaultValue: "")
         let formattedUptime = rawUptime.isEmpty
             ? "-"
             : Phase1Parsers.formatDurationText(rawUptime)
@@ -51,23 +73,23 @@ public final class SystemRepository: ObservableObject {
         let rates = Self.parseLinkRates(rawRates)
 
         let parsed = RouterAboutInfo(
-            oduModel: CodecHelpers.firstNonBlank(j207, keys: ["board_type", "device_model", "model"], defaultValue: "ZLT X17M"),
-            iduModel: CodecHelpers.firstNonBlank(j207, keys: ["idu_model", "product_model"], defaultValue: "-"),
-            hardwareVersion: CodecHelpers.firstNonBlank(j207, keys: ["hwversion", "hw_version"], defaultValue: "-"),
-            firmwareVersion: CodecHelpers.firstNonBlank(j207, keys: ["version", "swversion", "firmware_version"], defaultValue: "-"),
-            buildDate: CodecHelpers.firstNonBlank(j207, keys: ["build_time", "build_date"], defaultValue: "-"),
+            oduModel: pick(["board_type", "real_device", "REAL_DEVICE_5G", "device_model", "model"], defaultValue: "ZLT Router"),
+            iduModel: pick(["idu_dev_type", "idu_model", "product_model"]),
+            hardwareVersion: pick(["hwversion", "hw_version"]),
+            firmwareVersion: pick(["real_fwversion", "fake_version", "version", "swversion", "firmware_version"]),
+            buildDate: pick(["build_date", "build_time"]),
             uptimeText: formattedUptime,
             cpuUsage: "\(Int(hw.cpuUsage.rounded()))%",
             temperature: hw.temperature,
             memoryText: hw.memory,
-            imei: CodecHelpers.firstNonBlank(j207, keys: ["imei", "IMEI"], defaultValue: "-"),
-            imsi: CodecHelpers.firstNonBlank(j207, keys: ["imsi", "IMSI"], defaultValue: "-"),
-            iccid: CodecHelpers.firstNonBlank(j207, keys: ["iccid", "ICCID"], defaultValue: "-"),
-            serialNumber: CodecHelpers.firstNonBlank(j207, keys: ["device_sn", "sn", "serial_number"], defaultValue: "-"),
-            msisdn: CodecHelpers.firstNonBlank(j207, keys: ["msisdn", "phone_num"], defaultValue: "-"),
-            eid: CodecHelpers.firstNonBlank(j207, keys: ["eid", "EID"], defaultValue: "-"),
-            iduMac: CodecHelpers.firstNonBlank(j207, keys: ["idu_mac", "wan_mac"], defaultValue: "-"),
-            lanMac: CodecHelpers.firstNonBlank(j207, keys: ["lan_mac", "mac"], defaultValue: "-"),
+            imei: pick(["module_imei", "imei", "IMEI"]),
+            imsi: pick(["IMSI", "imsi"]),
+            iccid: pick(["ICCID", "iccid"]),
+            serialNumber: pick(["device_sn", "sn", "serial_number"]),
+            msisdn: pick(["device_msisdn", "msisdn", "phone_num"]),
+            eid: pick(["eid", "EID"]),
+            iduMac: pick(["idu_device_mac", "idu_mac", "wan_mac"]),
+            lanMac: pick(["lan_mac", "mac"]),
             linkRates: rates
         )
         self.aboutInfo = parsed
@@ -207,249 +229,24 @@ public final class SystemRepository: ObservableObject {
     }
 
     @discardableResult
-    public func loadTimeConfig() async -> RouterResult<RouterTimeConfig> {
-        let res = await session.execute(cmd: 11, method: "GET")
-        guard case .ok(let json) = res else { return res.castFailure() }
-        let parsed = Self.parseTimeConfig(json)
-        self.timeConfig = parsed
-        return .ok(parsed)
-    }
-
-    @discardableResult
-    public func saveTimeConfig(
-        timezone: String,
-        ntpEnabled: Bool,
-        server1: String,
-        server2: String,
-        manualDate: Date = Date()
-    ) async -> RouterResult<RouterTimeConfig> {
-        let cleanTz = Phase71Validators.stripTimezoneSuffix(timezone)
-        let s1 = server1.trimmingCharacters(in: .whitespacesAndNewlines)
-        let s2 = server2.trimmingCharacters(in: .whitespacesAndNewlines)
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "MMddHHmmyyyy"
-        let dtPayload = df.string(from: manualDate)
-
-        let res = await writer.write(
-            WriteSpec<RouterTimeConfig>(
-                cmd: 11,
-                buildPayload: { cur in
-                    var map: [String: Any] = [
-                        "timezone": cleanTz,
-                        "ntpSwitch": ntpEnabled ? "1" : "0",
-                        "timeServer": s1,
-                        "timeServer2": s2,
-                        "datetime": dtPayload,
-                        "success": true
-                    ]
-                    if let s3 = CodecHelpers.nonBlankStr(cur, "timeServer3") { map["timeServer3"] = s3 }
-                    if let s4 = CodecHelpers.nonBlankStr(cur, "timeServer4") { map["timeServer4"] = s4 }
-                    return map
-                },
-                verify: { rb in
-                    let p = Self.parseTimeConfig(rb)
-                    return p.ntpEnabled == ntpEnabled && p.server1 == s1 && p.timezone == cleanTz
-                },
-                parseResult: { Self.parseTimeConfig($0) },
-                verifyRetries: 3,
-                verifyDelaySeconds: 1.0
-            )
-        )
-        if case .ok(let saved) = res { self.timeConfig = saved }
-        return res
-    }
-
-    @discardableResult
-    public func syncClientTime(now: Date = Date()) async -> RouterResult<Unit> {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let clientTime = df.string(from: now)
-
-        let res = await writer.write(
-            WriteSpec<Unit>(
-                cmd: 321,
-                buildPayload: { _ in ["clientTime": clientTime] },
-                verify: { _ in true },
-                parseResult: { _ in Unit() },
-                skipPreRead: true,
-                skipVerifyRead: true
-            )
-        )
-        if res.isOk {
-            _ = await loadTimeConfig()
-        }
-        return res
-    }
-
-    @discardableResult
-    public func loadWanLinkDetect() async -> RouterResult<WanLinkDetectConfig> {
-        let res = await session.execute(cmd: 336, method: "GET")
-        guard case .ok(let json) = res else { return res.castFailure() }
-        let parsed = Self.parseWanLinkDetect(json)
-        self.wanLinkDetect = parsed
-        return .ok(parsed)
-    }
-
-    @discardableResult
-    public func saveWanLinkDetect(
-        _ next: WanLinkDetectConfig,
-        flags: RouterFeatureFlags
-    ) async -> RouterResult<WanLinkDetectConfig> {
-        if next.action == "3" && !flags.wanDetectRescanAvailable {
-            return .badResponse(message: "Network rescan action is not permitted on this router profile", rawBody: "")
-        }
-        if next.checkTimeSec < 1 || next.checkTimeSec > 1800 {
-            return .badResponse(message: "Check interval must be 1–1800 seconds", rawBody: "")
-        }
-        if next.enabled && (next.action == "1" || next.action == "3") && (next.rebootWaitMinutes * 60 < next.checkTimeSec) {
-            return .badResponse(message: "Wait before action (\(next.rebootWaitMinutes)m) must be >= check interval (\(next.checkTimeSec)s)", rawBody: "")
-        }
-        if next.mode == "2" || next.mode == "3" {
-            // Ping/NTP/DNS probe checks: at least one target if mode requires hosts
-        } else {
-            let ip1 = next.ip1.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !ip1.isEmpty, let err = Phase71Validators.validateFilterUrl(ip1) {
-                if !NetworkFormatters.isIpv4(ip1) { return .badResponse(message: err, rawBody: "") }
-            }
-        }
-
-        let res = await writer.write(
-            WriteSpec<WanLinkDetectConfig>(
-                cmd: 336,
-                buildPayload: { cur in
-                    var map: [String: Any] = [
-                        "wanLinkDetectSwitch": next.enabled ? 1 : 0,
-                        "wanLinkDetectCheckTime": next.checkTimeSec,
-                        "checkWanLinkDetectMode": Int(next.mode) ?? 0,
-                        "wanLinkDetectIP1": next.ip1,
-                        "wanLinkDetectIP2": next.ip2,
-                        "LinkDetectAction": next.action,
-                        "reboot_wait_time": "\(next.rebootWaitMinutes)",
-                        "dial_wait_time": "\(next.dialWaitSec)"
-                    ]
-                    if let ip3 = CodecHelpers.nonBlankStr(cur, "wanLinkDetectIP3") {
-                        map["wanLinkDetectIP3"] = ip3
-                    }
-                    return map
-                },
-                verify: { rb in
-                    let p = Self.parseWanLinkDetect(rb)
-                    return p.enabled == next.enabled &&
-                        p.checkTimeSec == next.checkTimeSec &&
-                        p.action == next.action
-                },
-                parseResult: { Self.parseWanLinkDetect($0) },
-                verifyRetries: 3,
-                verifyDelaySeconds: 1.0,
-                allowEmptyWriteReply: true
-            )
-        )
-        if case .ok(let saved) = res { self.wanLinkDetect = saved }
-        return res
-    }
-
-    @discardableResult
-    public func changeAdminPassword(
-        oldPassword: String,
-        newPassword: String,
-        confirmPassword: String
-    ) async -> RouterResult<Unit> {
-        if let err = SensitiveFormatters.validateRouterPassword(
-            oldPassword: oldPassword,
-            newPassword: newPassword,
-            confirmPassword: confirmPassword
-        ) {
-            return .badResponse(message: err, rawBody: "")
-        }
-
-        let res = await writer.write(
-            WriteSpec<Unit>(
-                cmd: 102,
-                buildPayload: { _ in
-                    [
-                        "subcmd": 3,
-                        "old_passwd": CodecHelpers.encodeBase64Utf8(oldPassword),
-                        "newPasswd": CodecHelpers.encodeBase64Utf8(newPassword)
-                    ]
-                },
-                verifyPost: { json in
-                    let msg = CodecHelpers.str(json, "message")
-                    if msg == "0" || json["success"] as? Bool == true {
-                        return nil
-                    }
-                    return .badResponse(message: "Router rejected password change (check current password)", rawBody: "")
-                },
-                verify: { _ in true },
-                parseResult: { _ in Unit() },
-                skipPreRead: true,
-                skipVerifyRead: true
-            )
-        )
-        if res.isOk {
-            let creds = preferences.currentCredentials
-            preferences.updateConnectionSettings(host: creds.host, username: creds.username, password: newPassword)
-            await session.resetSession()
-        }
-        return res
-    }
-
-    @discardableResult
     public func rebootRouter() async -> RouterResult<Unit> {
-        let res = await session.execute(
-            cmd: 99,
-            method: "POST",
+        let res = await session.executePostWithFreshToken(
+            cmd: 6,
+            extra: ["rebootType": 1],
             timeoutSeconds: 10.0,
-            allowEmptyReply: true,
-            retryOnNetworkFailure: false
+            allowEmptyReply: true
         )
-        if res.isOk {
-            await session.resetSession()
-            return .ok(Unit())
-        }
-        return res.castFailure()
-    }
-
-    @discardableResult
-    public func factoryReset() async -> RouterResult<Unit> {
-        let res = await session.execute(
-            cmd: 112,
-            method: "POST",
-            timeoutSeconds: 15.0,
-            allowEmptyReply: true,
-            retryOnNetworkFailure: false
-        )
-        if res.isOk {
-            await session.resetSession()
-            return .ok(Unit())
-        }
-        return res.castFailure()
-    }
-
-    @discardableResult
-    public func runSelfCheck() async -> RouterResult<SelfCheckResult> {
-        let res = await session.execute(
-            cmd: 484,
-            method: "GET",
-            timeoutSeconds: 15.0,
-            retryOnNetworkFailure: false
-        )
-        guard case .ok(let json) = res else { return res.castFailure() }
-
-        let skipKeys: Set<String> = ["cmd", "method", "sessionId", "success"]
-        var items: [(key: String, value: String)] = []
-        for key in json.keys.sorted() where !skipKeys.contains(key) {
-            let v = CodecHelpers.str(json, key)
-            if !v.isEmpty {
-                items.append((key: key, value: v))
+        switch res {
+        case .ok(let json):
+            if json.isEmpty || (json["success"] as? Bool == true) || CodecHelpers.str(json, "message") == "success" {
+                await session.resetSession()
+                return .ok(Unit())
             }
+            let msg = CodecHelpers.str(json, "message")
+            return .badResponse(message: msg.isEmpty ? "Reboot rejected by router" : msg, rawBody: "")
+        default:
+            return res.castFailure()
         }
-        let overall = CodecHelpers.firstNonBlank(json, keys: ["check_result", "status", "result"], defaultValue: "")
-        let passed = overall.lowercased() == "ok" || overall == "0" || overall.lowercased() == "pass" || (json["success"] as? Bool == true && overall.isEmpty)
-        let result = SelfCheckResult(passed: passed, details: items)
-        self.lastSelfCheck = result
-        return .ok(result)
     }
 
     @discardableResult
@@ -479,26 +276,50 @@ public final class SystemRepository: ObservableObject {
             extra["port"] = tracePort ?? -1
         }
 
-        let res = await session.execute(
+        let res = await session.executePostWithFreshToken(
             cmd: 168,
-            method: "POST",
             extra: extra,
             timeoutSeconds: 10.0,
-            allowEmptyReply: true,
-            retryOnNetworkFailure: false
+            allowEmptyReply: true
         )
-        return res.isOk ? .ok(Unit()) : res.castFailure()
+        switch res {
+        case .ok(let json):
+            if json.isEmpty || (json["success"] as? Bool != false) {
+                return .ok(Unit())
+            }
+            let msg = CodecHelpers.str(json, "message")
+            return .badResponse(message: msg.isEmpty ? "Failed to start \(mode.label.lowercased())" : msg, rawBody: "")
+        default:
+            return res.castFailure()
+        }
     }
 
     public func readNetworkToolOutput(mode: NetworkToolMode) async -> RouterResult<String> {
-        let path = mode == .ping ? "/tmp/tzwww/pingrt" : "/tmp/tzwww/tracepathrt"
+        let numeric = routerModelProvider().usesNumericDiagUrl
+        let path: String
+        if mode == .ping {
+            path = numeric ? "1" : "/tmp/tzwww/pingrt"
+        } else {
+            path = numeric ? "2" : "/tmp/tzwww/tracepathrt"
+        }
         let res = await session.executeRaw(
             cmd: 204,
-            method: "POST",
-            extra: ["url": path, "subcmd": mode.subcmd],
+            method: "GET",
+            extra: ["url": path, "subcmd": 168],
             timeoutSeconds: 5.0
         )
-        return res
+        guard case .ok(let raw) = res else { return res }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || (trimmed.hasPrefix("{") && trimmed.contains("\"success\"")) {
+            return .ok("")
+        }
+        return .ok(trimmed)
+    }
+
+    public func isTraceRunning() async -> Bool {
+        let res = await session.execute(cmd: 168, method: "GET", extra: ["subcmd": 2], timeoutSeconds: 5.0)
+        guard case .ok(let json) = res else { return false }
+        return CodecHelpers.str(json, "message", fallback: "0") == "1"
     }
 
     @discardableResult
@@ -510,13 +331,11 @@ public final class SystemRepository: ObservableObject {
             extra["stopped"] = "1"
             extra["port"] = -1
         }
-        let res = await session.execute(
+        let res = await session.executePostWithFreshToken(
             cmd: 168,
-            method: "POST",
             extra: extra,
             timeoutSeconds: 5.0,
-            allowEmptyReply: true,
-            retryOnNetworkFailure: false
+            allowEmptyReply: true
         )
         return res.isOk ? .ok(Unit()) : res.castFailure()
     }
@@ -539,7 +358,6 @@ public final class SystemRepository: ObservableObject {
             .filter { !$0.isEmpty }
 
         let parsed: [LogEntry] = lines.compactMap { line in
-            // Handle common formats: "[2026-01-01 12:00:00][TYPE][LEVEL] message" or plain text
             if line.hasPrefix("{") || line.hasPrefix("{\"cmd\"") {
                 return nil
             }
@@ -568,35 +386,6 @@ public final class SystemRepository: ObservableObject {
             enabled: enabled,
             timeHhMm: "\(hPadded):\(mPadded)",
             weekDays: week.isEmpty ? "0" : week
-        )
-    }
-
-    public static func parseTimeConfig(_ json: [String: Any]) -> RouterTimeConfig {
-        RouterTimeConfig(
-            currentSystemTime: CodecHelpers.firstNonBlank(json, keys: ["systime", "current_time", "sys_time"], defaultValue: "-"),
-            timezone: Phase71Validators.stripTimezoneSuffix(CodecHelpers.str(json, "timezone", fallback: "UTC+1")),
-            ntpEnabled: CodecHelpers.str(json, "ntpSwitch", fallback: "1") == "1",
-            server1: CodecHelpers.str(json, "timeServer"),
-            server2: CodecHelpers.str(json, "timeServer2")
-        )
-    }
-
-    public static func parseWanLinkDetect(_ json: [String: Any]) -> WanLinkDetectConfig {
-        let wanMode = CodecHelpers.firstNonBlank(json, keys: ["wan_mode", "networkMode"], defaultValue: "1")
-        let swRaw = CodecHelpers.str(json, "wanLinkDetectSwitch", fallback: "0")
-        return WanLinkDetectConfig(
-            enabled: swRaw == "1" || swRaw.lowercased() == "true",
-            networkMode: wanMode,
-            isMixMode: ["5", "7"].contains(wanMode),
-            checkTimeSec: Int(CodecHelpers.str(json, "wanLinkDetectCheckTime", fallback: "10")) ?? 10,
-            mode: CodecHelpers.str(json, "checkWanLinkDetectMode", fallback: "0"),
-            ip1: CodecHelpers.str(json, "wanLinkDetectIP1"),
-            ip2: CodecHelpers.str(json, "wanLinkDetectIP2"),
-            ipv6Ip1: CodecHelpers.str(json, "dnsv6_server1"),
-            ipv6Ip2: CodecHelpers.str(json, "dnsv6_server2"),
-            action: CodecHelpers.str(json, "LinkDetectAction", fallback: "0"),
-            rebootWaitMinutes: Int(CodecHelpers.str(json, "reboot_wait_time", fallback: "3")) ?? 3,
-            dialWaitSec: Int(CodecHelpers.str(json, "dial_wait_time", fallback: "10")) ?? 10
         )
     }
 }

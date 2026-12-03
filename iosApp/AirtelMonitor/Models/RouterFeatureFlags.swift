@@ -16,6 +16,8 @@ public struct RouterFeatureFlags: Equatable {
     public let iadReady: Bool
     public let wifiSsidForbid: [String]
     public let wifiPwdForbid: [String]
+    public let routerOperator: RouterOperator
+    public let model: RouterModel
 
     public init(
         isLoaded: Bool = false,
@@ -31,7 +33,9 @@ public struct RouterFeatureFlags: Equatable {
         smsEnabled: Bool = true,
         iadReady: Bool = true,
         wifiSsidForbid: [String] = [],
-        wifiPwdForbid: [String] = []
+        wifiPwdForbid: [String] = [],
+        routerOperator: RouterOperator = .unknown,
+        model: RouterModel = .unknown
     ) {
         self.isLoaded = isLoaded
         self.webPageHideHex = webPageHideHex
@@ -47,6 +51,8 @@ public struct RouterFeatureFlags: Equatable {
         self.iadReady = iadReady
         self.wifiSsidForbid = wifiSsidForbid
         self.wifiPwdForbid = wifiPwdForbid
+        self.routerOperator = routerOperator
+        self.model = model
     }
 
     public func pageHideCheck(_ index: Int) -> Bool {
@@ -144,6 +150,19 @@ public struct RouterFeatureFlags: Equatable {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
+        let detectedOperator = RouterOperator.fromCmd80(
+            plmn: str("PLMN"),
+            webTheme: str("user_web_theme"),
+            webLogoPath: str("web_logo_path")
+        )
+        let detectedModel: RouterModel = {
+            for key in ["real_device", "REAL_DEVICE_5G", "board_type", "idu_dev_type"] {
+                let candidate = RouterModel.fromDeviceName(str(key))
+                if candidate != .unknown { return candidate }
+            }
+            return .unknown
+        }()
+
         return RouterFeatureFlags(
             isLoaded: true,
             webPageHideHex: rawHide,
@@ -158,7 +177,9 @@ public struct RouterFeatureFlags: Equatable {
             smsEnabled: str("smsSw", "1") == "1",
             iadReady: str("iad_ready_status", "1") != "0",
             wifiSsidForbid: ssidForbid,
-            wifiPwdForbid: pwdForbid
+            wifiPwdForbid: pwdForbid,
+            routerOperator: detectedOperator,
+            model: detectedModel
         )
     }
 }

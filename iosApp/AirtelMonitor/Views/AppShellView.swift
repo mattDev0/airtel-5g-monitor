@@ -11,7 +11,6 @@ public enum AppRoute: Hashable {
     case alignment
     case messages
     case usage
-    case security
     case system
 }
 
@@ -23,6 +22,11 @@ private struct TabBarMinimizeModifier: ViewModifier {
             content
         }
     }
+}
+
+private struct AddRouterSheetItem: Identifiable {
+    let id = UUID()
+    let preferredHost: String?
 }
 
 public struct AppShellView: View {
@@ -123,14 +127,26 @@ public struct AppShellView: View {
         )) {
             OnboardingView(container: container)
         }
+        .sheet(item: Binding(
+            get: {
+                shellVM.addRouterHost.map { host in
+                    AddRouterSheetItem(preferredHost: host.isEmpty ? nil : host)
+                }
+            },
+            set: { item in
+                if item == nil { shellVM.addRouterHost = nil }
+            }
+        )) { item in
+            OnboardingView(container: container, preferredHost: item.preferredHost)
+        }
         .sheet(isPresented: $shellVM.showRebootConfirm) {
             ConfirmSheet(
                 request: ConfirmPromptRequest(
                     title: "Reboot Router?",
-                    impactMessage: "All Wi-Fi, LAN, and cellular connections will drop for ~60–90 seconds while the ZLT X17M restarts.",
+                    impactMessage: "All Wi-Fi, LAN, and cellular connections will drop for ~60–90 seconds while the router restarts.",
                     confirmLabel: "Reboot Router",
                     tier: .destructive,
-                    requiredConfirmationText: "ZLT X17M",
+                    requiredConfirmationText: "REBOOT",
                     onConfirm: {
                         shellVM.confirmReboot()
                     }
@@ -163,8 +179,6 @@ public struct AppShellView: View {
             MessagesView(container: container)
         case .usage:
             DataUsageView(container: container)
-        case .security:
-            SecurityView(container: container)
         case .system:
             SystemToolsView(container: container, shellVM: shellVM)
         }
@@ -282,7 +296,41 @@ public struct RouterConnectivityBanner: View {
     }
 
     public var body: some View {
-        if shellVM.isAuthError || shellVM.connectionStatus == .disconnected {
+        if let gw = shellVM.unknownGateway, !gw.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "wifi.circle.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(AirtelTheme.info)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New router on this Wi-Fi")
+                        .font(.caption.weight(.bold))
+                    Text("Router at \(gw) isn't saved yet. Add it to switch automatically.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                Button("Add") {
+                    shellVM.openAddRouter(preferredHost: gw)
+                }
+                .font(.caption.weight(.semibold))
+                .liquidGlassSmallButton()
+                Button {
+                    shellVM.dismissUnknownGateway()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .background(AirtelTheme.info.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(AirtelTheme.info.opacity(0.35), lineWidth: 0.75)
+            )
+        } else if shellVM.isAuthError || shellVM.connectionStatus == .disconnected {
             HStack(spacing: 10) {
                 Image(systemName: shellVM.isAuthError ? "lock.trianglebadge.exclamationmark" : "wifi.exclamationmark")
                     .font(.body.weight(.semibold))

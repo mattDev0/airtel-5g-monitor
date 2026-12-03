@@ -46,7 +46,7 @@ public struct HomeView: View {
             .padding(.vertical, 12)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("Home")
+        .navigationTitle(shellVM.brandTitle)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             RouterShellToolbarControls(shellVM: shellVM) {
@@ -58,24 +58,6 @@ public struct HomeView: View {
         }
         .onAppear {
             viewModel.ensureWifiRadiosLoaded()
-        }
-        .sheet(isPresented: $viewModel.showLockEditor) {
-            LockEditorSheet(
-                lockSettings: viewModel.lockSettings,
-                cellLock: viewModel.routerState?.cellLock,
-                isLoading: viewModel.lockLoading,
-                isSaving: viewModel.lockSaving,
-                message: viewModel.lockMessage,
-                onSaveBandLock: { l4, b4, l5, b5 in
-                    viewModel.saveBandLock(lock4g: l4, bands4g: b4, lock5g: l5, bands5g: b5)
-                },
-                onSaveLteCellLock: { enabled, cells in
-                    viewModel.saveLteCellLock(enabled: enabled, cells: cells)
-                },
-                onSaveNrCellLock: { enabled, cells in
-                    viewModel.saveNrCellLock(enabled: enabled, cells: cells)
-                }
-            )
         }
         .sheet(item: $confirmRequest) { req in
             ConfirmSheet(request: req)
@@ -358,12 +340,6 @@ public struct HomeView: View {
         let onlineDevices = state.devices.filter { !$0.isRouter && $0.isOnline }.count
         return SectionCard(title: "Tools & Shortcuts") {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                quickTile(title: "Band & Cell Lock", subtitle: "Pin bands / PCI", icon: "lock.fill") {
-                    viewModel.openLockEditor()
-                }
-                quickTile(title: "Antenna Align", subtitle: "Live SINR & sound", icon: "scope") {
-                    onNavigate(.alignment)
-                }
                 quickTile(title: "Devices", subtitle: "\(onlineDevices) online", icon: "laptopcomputer.and.iphone") {
                     onSwitchTab(.devices)
                 }
@@ -375,10 +351,10 @@ public struct HomeView: View {
                 ) {
                     onNavigate(.messages)
                 }
-                quickTile(title: "Security", subtitle: "Firewall & filters", icon: "shield.fill") {
-                    onNavigate(.security)
+                quickTile(title: "Antenna Align", subtitle: "Live SINR & sound", icon: "scope") {
+                    onNavigate(.alignment)
                 }
-                quickTile(title: "System & Speed", subtitle: "Speed test & logs", icon: "speedometer") {
+                quickTile(title: "System & Tools", subtitle: "Speed, ping & logs", icon: "speedometer") {
                     onNavigate(.system)
                 }
             }

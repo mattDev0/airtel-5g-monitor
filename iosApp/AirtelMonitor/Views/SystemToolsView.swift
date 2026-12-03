@@ -6,6 +6,9 @@ public struct SystemToolsView: View {
     @StateObject private var viewModel: SystemToolsViewModel
 
     @State private var confirmPrompt: ConfirmPromptRequest?
+    @State private var diagMode: DiagnosisMode = .ping
+    @State private var diagTarget = "8.8.8.8"
+    @State private var diagPingCount = 4
 
     public init(container: AppContainer, shellVM: ShellViewModel) {
         self.container = container
@@ -17,10 +20,10 @@ public struct SystemToolsView: View {
         ScrollView {
             VStack(spacing: 14) {
                 speedTestCard
-                selfCheckCard
+                diagnosticsCard
                 aboutRouterCard
                 maintenanceCard
-                dangerZoneCard
+                powerCard
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -44,13 +47,13 @@ public struct SystemToolsView: View {
         .onAppear {
             viewModel.loadOverview()
         }
+        .onDisappear {
+            viewModel.stopDiagnosis()
+        }
         .sheet(item: $viewModel.activeSheet) { sheet in
             switch sheet {
             case .scheduledReboot: ScheduledRebootSheet(viewModel: viewModel)
             case .logs: SystemLogsSheet(viewModel: viewModel)
-            case .routerTime: RouterTimeSheet(viewModel: viewModel)
-            case .wanLinkDetect: WanLinkDetectSheet(viewModel: viewModel)
-            case .changePassword: ChangeAdminPasswordSheet(viewModel: viewModel)
             }
         }
         .sheet(item: $confirmPrompt) { req in
@@ -106,35 +109,55 @@ public struct SystemToolsView: View {
         }
     }
 
-    private var selfCheckCard: some View {
-        SectionCard(
-            title: "Hardware Self-Check",
-            trailing: {
-                Button(viewModel.selfCheckLoading ? "Running..." : "Run Check") {
-                    viewModel.runSelfCheck()
-                }
-                .font(.caption.weight(.semibold))
-                .disabled(viewModel.selfCheckLoading)
-                .liquidGlassSmallButton()
-            }
-        ) {
-            if let err = viewModel.selfCheckError {
-                Text(err).font(.caption).foregroundStyle(AirtelTheme.error)
-            } else if let check = viewModel.selfCheck {
-                VStack(alignment: .leading, spacing: 8) {
-                    BadgePill(check.passed ? "Passed" : "Completed", color: check.passed ? AirtelTheme.success : AirtelTheme.warning)
-                    ForEach(Array(check.details.prefix(12).enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            Text(row.key).font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(row.value).font(.caption.weight(.semibold).monospacedDigit())
-                        }
+    private var diagnosticsCard: some View {
+        SectionCard(title: "Ping & Traceroute", subtitle: "Runs directly from the router") {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("Tool", selection: $diagMode) {
+                    ForEach(DiagnosisMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
                     }
                 }
-            } else {
-                Text("Runs an on-device hardware and modem diagnostic self-check.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .pickerStyle(.segmented)
+                .disabled(viewModel.diagnosisState.isRunning)
+
+                TextField("Host or IP (e.g. 8.8.8.8)", text: $diagTarget)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(viewModel.diagnosisState.isRunning)
+
+                if diagMode == .ping {
+                    Stepper("Ping Count: \(diagPingCount)", value: $diagPingCount, in: 1...10)
+                        .disabled(viewModel.diagnosisState.isRunning)
+                }
+
+                if viewModel.diagnosisState.isRunning {
+                    Button("Stop \(diagMode.rawValue)") {
+                        viewModel.stopDiagnosis()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .liquidGlassSmallButton()
+                } else {
+                    Button {
+                        viewModel.runDiagnosis(mode: diagMode, target: diagTarget, pingCount: diagPingCount)
+                    } label: {
+                        Label("Run \(diagMode.rawValue)", systemImage: "terminal.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .liquidGlassActionButton(tint: AirtelTheme.info)
+                }
+
+                if !viewModel.diagnosisState.output.isEmpty {
+                    ScrollView {
+                        Text(viewModel.diagnosisState.output)
+                            .font(.system(.caption2, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 200)
+                    .padding(10)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
             }
         }
     }
@@ -155,7 +178,6 @@ public struct SystemToolsView: View {
                 if !info.uptimeText.isEmpty && info.uptimeText != "--" {
                     aboutRow("Uptime", info.uptimeText)
                 }
-                aboutRow("Router Time", viewModel.timeConfig.currentSystemTime)
                 if !info.linkRates.isEmpty {
                     aboutRow("Ethernet Links", info.linkRates.joined(separator: " · "))
                 }
@@ -224,66 +246,26 @@ public struct SystemToolsView: View {
                 ) {
                     viewModel.openSheet(.logs)
                 }
-                Divider()
-                SettingValueRow(
-                    title: "Time Zone & NTP Sync",
-                    value: viewModel.timeConfig.timezone,
-                    icon: "globe.badge.chevron.backward"
-                ) {
-                    viewModel.openSheet(.routerTime)
-                }
-                Divider()
-                SettingValueRow(
-                    title: "WAN Link Detection",
-                    value: viewModel.wanLinkDetect.enabled ? "On" : "Off",
-                    icon: "stethoscope"
-                ) {
-                    viewModel.openSheet(.wanLinkDetect)
-                }
-                Divider()
-                SettingValueRow(
-                    title: "Change Admin Password",
-                    icon: "key.viewfinder"
-                ) {
-                    viewModel.openSheet(.changePassword)
-                }
             }
         }
     }
 
-    private var dangerZoneCard: some View {
-        SectionCard(title: "Power & Reset", tint: AirtelTheme.error) {
-            VStack(spacing: 10) {
-                Button {
-                    confirmPrompt = ConfirmPromptRequest(
-                        title: "Reboot Router?",
-                        impactMessage: "All Wi-Fi, LAN, and cellular connections will drop for ~60–90 seconds.",
-                        confirmLabel: "Reboot Router",
-                        tier: .destructive,
-                        requiredConfirmationText: "ZLT X17M",
-                        onConfirm: { viewModel.rebootRouter() }
-                    )
-                } label: {
-                    Label("Reboot ZLT X17M", systemImage: "power")
-                        .frame(maxWidth: .infinity)
-                }
-                .liquidGlassSmallButton()
-
-                Button {
-                    confirmPrompt = ConfirmPromptRequest(
-                        title: "Factory Reset Router?",
-                        impactMessage: "Wipes ALL Wi-Fi names, passwords, band locks, firewall rules, and resets admin password back to default.",
-                        confirmLabel: "Factory Reset",
-                        tier: .destructive,
-                        requiredConfirmationText: "RESET",
-                        onConfirm: { viewModel.factoryReset() }
-                    )
-                } label: {
-                    Label("Factory Reset", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
-                        .frame(maxWidth: .infinity)
-                }
-                .liquidGlassActionButton(tint: AirtelTheme.error)
+    private var powerCard: some View {
+        SectionCard(title: "Power", tint: AirtelTheme.error) {
+            Button {
+                confirmPrompt = ConfirmPromptRequest(
+                    title: "Reboot Router?",
+                    impactMessage: "All Wi-Fi, LAN, and cellular connections will drop for ~60–90 seconds while the router restarts.",
+                    confirmLabel: "Reboot Router",
+                    tier: .destructive,
+                    requiredConfirmationText: "REBOOT",
+                    onConfirm: { viewModel.rebootRouter() }
+                )
+            } label: {
+                Label("Reboot Router", systemImage: "power")
+                    .frame(maxWidth: .infinity)
             }
+            .liquidGlassActionButton(tint: AirtelTheme.error)
         }
     }
 }
