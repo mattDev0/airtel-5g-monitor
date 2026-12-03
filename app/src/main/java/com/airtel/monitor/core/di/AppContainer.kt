@@ -135,7 +135,7 @@ class AppContainer(application: Application) {
         onUnreadCountSync = { count -> statusRepository.updateSmsUnreadCount(count) }
     )
     val securityRepository = SecurityRepository(routerSession, settingsWriter)
-    val systemRepository = SystemRepository(routerSession, settingsWriter)
+    val systemRepository = SystemRepository(routerSession, settingsWriter) { routerProfiles.currentModel() }
     val ussdRepository = UssdRepository(routerSession, settingsWriter)
     val speedTestRunner = SpeedTestRunner()
 

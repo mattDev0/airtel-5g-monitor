@@ -9,6 +9,7 @@ import com.airtel.monitor.core.network.RouterSettings
 import com.airtel.monitor.core.network.RouterTransport
 import com.airtel.monitor.data.dto.parseMonthlyUsage
 import com.airtel.monitor.data.repository.StatusRepository
+import com.airtel.monitor.data.repository.SystemRepository
 import com.airtel.monitor.data.repository.WifiRepository.WifiBand
 import com.airtel.monitor.ui.feature.settings.wifiWorkModeLabel
 import org.json.JSONObject
@@ -103,6 +104,46 @@ class X17uSupportTest {
         assertNull(repo.routerState.value)
         assertTrue(repo.pollFast(forceSlow = true) is RouterResult.Ok)
         assertEquals(4, lockReads)
+    }
+
+    @Test
+    fun `X17U ping, trace, and reboot send write token and read numeric cmd 204 diag URLs`() {
+        val sent = mutableListOf<JSONObject>()
+        var tokSeq = 0
+        val transport = RouterTransport { _, body, _ ->
+            val req = JSONObject(body)
+            sent += req
+            when (req.getInt("cmd")) {
+                232 -> """{"success":true,"token":"ch"}"""
+                100 -> """{"success":true,"sessionId":"s1"}"""
+                233 -> """{"success":true,"token":"WT-${++tokSeq}"}"""
+                204 -> when (req.optString("url")) {
+                    "1" -> "PING 8.8.8.8 (8.8.8.8): 56 data bytes\n--- 8.8.8.8 ping statistics ---"
+                    "2" -> "traceroute to 1.1.1.1, 30 hops max"
+                    else -> """{"success":false,"message":"file not found"}"""
+                }
+                else -> """{"success":true}"""
+            }
+        }
+        val session = RouterSession(MutableSettings("192.168.0.1", "admin", "admin"), transport)
+        val sysX17u = SystemRepository(session, routerModel = { RouterModel.X17U })
+
+        assertTrue(sysX17u.startPing("8.8.8.8", 4) is RouterResult.Ok)
+        assertTrue(sysX17u.getPingOutput().contains("PING 8.8.8.8"))
+        sysX17u.stopPing()
+        assertTrue(sysX17u.startTrace("1.1.1.1") is RouterResult.Ok)
+        assertTrue(sysX17u.getTraceOutput().startsWith("traceroute to 1.1.1.1"))
+        sysX17u.stopTrace()
+        assertTrue(sysX17u.reboot() is RouterResult.Ok)
+
+        val posts = sent.filter { it.optString("method") == "POST" && it.getInt("cmd") in setOf(6, 168) }
+        assertEquals(5, posts.size)
+        assertTrue(posts.all { it.optString("token").startsWith("WT-") })
+
+        val diagUrls = sent.filter { it.getInt("cmd") == 204 }.map { it.getString("url") }
+        assertEquals(listOf("1", "2"), diagUrls)
+        assertTrue(RouterModel.X20.usesNumericDiagUrl)
+        assertFalse(RouterModel.X17M.usesNumericDiagUrl)
     }
 
     @Test

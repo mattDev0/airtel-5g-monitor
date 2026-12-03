@@ -57,6 +57,12 @@ enum class RouterModel(val displayName: String) {
     /** X17U's indoor unit (ZLT W154R PLUS) caps 5 GHz Wi-Fi channel width at 80 MHz (no 160 MHz). */
     val supports160Mhz5g: Boolean get() = this != X17U
 
+    /**
+     * Vue-UI firmware (MTN X17U / X20) reads ping/traceroute output via `cmd 204` with `url: "1"` / `"2"`
+     * instead of `/tmp/tzwww/pingrt` / `/tmp/tzwww/tracepathrt`.
+     */
+    val usesNumericDiagUrl: Boolean get() = this == X17U || this == X20
+
     companion object {
         fun fromDeviceName(raw: String?): RouterModel {
             val name = raw.orEmpty().uppercase()

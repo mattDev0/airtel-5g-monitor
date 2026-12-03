@@ -10,20 +10,27 @@ import com.airtel.monitor.core.util.SensitiveFormatters
 import com.airtel.monitor.data.model.AboutRouterInfo
 import com.airtel.monitor.data.model.LogGrade
 import com.airtel.monitor.data.model.LogSettingsConfig
+import com.airtel.monitor.data.model.RouterModel
 import com.airtel.monitor.data.model.ScheduledRebootConfig
 import org.json.JSONObject
 import java.util.Locale
 
 class SystemRepository(
     private val session: RouterSession,
-    private val writer: SettingsWriter = SettingsWriter(session)
+    private val writer: SettingsWriter = SettingsWriter(session),
+    private val routerModel: () -> RouterModel = { RouterModel.UNKNOWN }
 ) {
     fun reboot(): RouterResult<Unit> {
-        val res = session.execute(6, method = "POST", extra = mapOf("rebootType" to 1))
+        val res = session.executePostWithFreshToken(
+            cmd = 6,
+            extra = mapOf("rebootType" to 1),
+            timeoutSeconds = 8L,
+            allowEmptyReply = true
+        )
         return when (res) {
             is RouterResult.Ok -> {
                 val json = res.data
-                if (json.optBoolean("success", false) || json.optString("message") == "success") {
+                if (json.length() == 0 || json.optBoolean("success", false) || json.optString("message") == "success") {
                     RouterResult.Ok(Unit)
                 } else {
                     RouterResult.BadResponse(
@@ -44,15 +51,15 @@ class SystemRepository(
         if (cleanTarget.isEmpty()) {
             return RouterResult.BadResponse("Target IP or hostname is required")
         }
-        val res = session.execute(
+        val res = session.executePostWithFreshToken(
             cmd = 168,
-            method = "POST",
             extra = mapOf(
                 "subcmd" to 0,
                 "pingTimes" to pingTimes,
                 "url" to cleanTarget,
                 "wan_index" to ""
-            )
+            ),
+            timeoutSeconds = 8L
         )
         return when (res) {
             is RouterResult.Ok -> {
@@ -67,20 +74,22 @@ class SystemRepository(
     }
 
     fun getPingOutput(): String {
+        val fileUrl = if (routerModel().usesNumericDiagUrl) "1" else "/tmp/tzwww/pingrt"
         val raw = session.executeRaw(
             cmd = 204,
             method = "GET",
-            extra = mapOf("url" to "/tmp/tzwww/pingrt", "subcmd" to 168)
+            extra = mapOf("url" to fileUrl, "subcmd" to 168)
         ).getOrNull().orEmpty()
-        if (raw.trim().startsWith("{") && raw.contains("\"success\"")) return ""
-        return raw.trim()
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || (trimmed.startsWith("{") && trimmed.contains("\"success\""))) return ""
+        return trimmed
     }
 
     fun stopPing() {
-        session.execute(
+        session.executePostWithFreshToken(
             cmd = 168,
-            method = "POST",
-            extra = mapOf("subcmd" to 0, "pingTimes" to 0, "url" to "", "wan_index" to "")
+            extra = mapOf("subcmd" to 0, "pingTimes" to 0, "url" to "", "wan_index" to ""),
+            timeoutSeconds = 5L
         )
     }
 
@@ -89,16 +98,16 @@ class SystemRepository(
         if (cleanTarget.isEmpty()) {
             return RouterResult.BadResponse("Target IP or hostname is required")
         }
-        val res = session.execute(
+        val res = session.executePostWithFreshToken(
             cmd = 168,
-            method = "POST",
             extra = mapOf(
                 "subcmd" to 2,
                 "stopped" to "0",
                 "port" to -1,
                 "url" to cleanTarget,
                 "wan_index" to ""
-            )
+            ),
+            timeoutSeconds = 8L
         )
         return when (res) {
             is RouterResult.Ok -> {
@@ -118,20 +127,22 @@ class SystemRepository(
     }
 
     fun getTraceOutput(): String {
+        val fileUrl = if (routerModel().usesNumericDiagUrl) "2" else "/tmp/tzwww/tracepathrt"
         val raw = session.executeRaw(
             cmd = 204,
             method = "GET",
-            extra = mapOf("url" to "/tmp/tzwww/tracepathrt", "subcmd" to 168)
+            extra = mapOf("url" to fileUrl, "subcmd" to 168)
         ).getOrNull().orEmpty()
-        if (raw.trim().startsWith("{") && raw.contains("\"success\"")) return ""
-        return raw.trim()
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || (trimmed.startsWith("{") && trimmed.contains("\"success\""))) return ""
+        return trimmed
     }
 
     fun stopTrace() {
-        session.execute(
+        session.executePostWithFreshToken(
             cmd = 168,
-            method = "POST",
-            extra = mapOf("subcmd" to 2, "stopped" to "1", "port" to -1, "url" to "", "wan_index" to "")
+            extra = mapOf("subcmd" to 2, "stopped" to "1", "port" to -1, "url" to "", "wan_index" to ""),
+            timeoutSeconds = 5L
         )
     }
 

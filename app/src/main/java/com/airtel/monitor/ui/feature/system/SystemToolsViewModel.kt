@@ -345,7 +345,7 @@ class SystemToolsViewModel(
                         lastOutput = out
                         _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(output = out)) }
                     }
-                    if (!systemRepository.isTraceRunning()) break
+                    if (pollCount > 1 && !systemRepository.isTraceRunning()) break
                 }
                 systemRepository.stopTrace()
             }
