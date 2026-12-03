@@ -14,7 +14,8 @@
 -keep public class com.airtel.monitor.work.RouterMonitorWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
--keep public class * extends android.appwidget.AppWidgetProvider
+-keep public class * extends android.appwidget.AppWidgetProvider { public <init>(); }
+-keep public class com.airtel.monitor.widget.RouterWidgetRefreshReceiver { public <init>(); }
 
 # Room databases (WorkManager's WorkDatabase_Impl) are created by reflection through their no-arg constructor.
 # Without this, R8 strips it and the app crashes on launch in WorkManagerInitializer.

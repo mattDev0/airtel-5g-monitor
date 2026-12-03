@@ -43,6 +43,7 @@ fun HeaderBar(
     isPaused: Boolean,
     pollInterval: Float,
     routerHost: String,
+    brandTitle: String,
     onTogglePause: () -> Unit,
     onForceRefresh: () -> Unit,
     onSelectPollInterval: (Float) -> Unit,
@@ -102,7 +103,7 @@ fun HeaderBar(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = stringResource(R.string.brand_title),
+                text = brandTitle,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,

@@ -107,7 +107,7 @@ private fun firstPresent(json: JSONObject, vararg keys: String): String {
 
 private fun splitMulti(raw: String): List<String> {
     if (raw.isBlank()) return emptyList()
-    return raw.split('+', ',', ';', '/', ' ')
+    return raw.split('+', ',', ';', '/')
         .map { it.trim() }
         .filter { it.isNotEmpty() && it != "-" && !it.equals("null", ignoreCase = true) }
 }

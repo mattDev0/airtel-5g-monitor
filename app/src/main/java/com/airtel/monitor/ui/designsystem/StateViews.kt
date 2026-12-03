@@ -65,6 +65,7 @@ fun EmptyState(
     modifier: Modifier = Modifier,
     icon: ImageVector = Icons.Rounded.Inbox,
     actionLabel: String? = null,
+    actionEnabled: Boolean = true,
     onAction: (() -> Unit)? = null
 ) {
     val spacing = AirtelTheme.spacing
@@ -94,7 +95,7 @@ fun EmptyState(
             textAlign = TextAlign.Center
         )
         if (actionLabel != null && onAction != null) {
-            FilledTonalButton(onClick = onAction, shapes = ButtonDefaults.shapes()) {
+            FilledTonalButton(onClick = onAction, enabled = actionEnabled, shapes = ButtonDefaults.shapes()) {
                 Text(actionLabel)
             }
         }

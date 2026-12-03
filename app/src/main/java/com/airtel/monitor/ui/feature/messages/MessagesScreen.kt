@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -276,7 +277,7 @@ fun MessagesScreen(
 
             if (uiState.isLoading && !uiState.loadedOnce) {
                 items(3, key = { "skeleton_$it" }) {
-                    SkeletonBox(modifier = Modifier.fillMaxWidth().padding(vertical = spacing.xs))
+                    SkeletonBox(modifier = Modifier.fillMaxWidth().height(84.dp).padding(vertical = spacing.xs))
                 }
             } else if (uiState.error != null && page.messages.isEmpty()) {
                 item(key = "error") {
@@ -299,6 +300,7 @@ fun MessagesScreen(
                         ),
                         message = stringResource(R.string.messages_empty_desc),
                         actionLabel = stringResource(R.string.messages_compose),
+                        actionEnabled = uiState.settings.smsEnabled && !uiState.isBusy,
                         onAction = { viewModel.openCompose() }
                     )
                 }
@@ -309,7 +311,9 @@ fun MessagesScreen(
                         onClick = { viewModel.openMessage(msg) }
                     )
                 }
+            }
 
+            if (page.totalCount > 10 || page.pageNumber > 1) {
                 item(key = "pagination") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -328,7 +332,7 @@ fun MessagesScreen(
                             style = MaterialTheme.typography.labelMedium.merge(TabularMonospace),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        val loadedUpTo = page.pageNumber * page.messages.size.coerceAtLeast(1)
+                        val loadedUpTo = page.pageNumber * 10
                         val hasNext = page.messages.isNotEmpty() && loadedUpTo < page.totalCount
                         TextButton(
                             onClick = { viewModel.goToPage(page.pageNumber + 1) },
@@ -343,7 +347,7 @@ fun MessagesScreen(
 
             if (!uiState.statusNote.isNullOrBlank()) {
                 item(key = "status_note") {
-                    val isErr = uiState.statusNote!!.startsWith("Error:")
+                    val isErr = uiState.statusNoteIsError
                     Text(
                         text = uiState.statusNote!!,
                         style = MaterialTheme.typography.bodySmall,
@@ -386,6 +390,7 @@ fun MessagesScreen(
             maxWeightedLength = uiState.settings.maxLength,
             isBusy = uiState.isBusy,
             serverMessage = uiState.statusNote,
+            serverMessageIsError = uiState.statusNoteIsError,
             onDismiss = viewModel::dismissCompose,
             onRequestSend = { phone, body ->
                 pendingConfirm = PendingSmsConfirm.Send(phone, body)
@@ -398,6 +403,7 @@ fun MessagesScreen(
             settings = uiState.settings,
             isBusy = uiState.isBusy,
             serverMessage = uiState.statusNote,
+            serverMessageIsError = uiState.statusNoteIsError,
             onDismiss = viewModel::dismissSettingsSheet,
             onSave = viewModel::saveSmsSettings
         )

@@ -268,11 +268,10 @@ fun DataUsageScreen(
                     }
 
                     if (!uiState.statusMessage.isNullOrBlank()) {
-                        val isErr = uiState.statusMessage!!.startsWith("Error:")
                         Text(
                             text = uiState.statusMessage!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isErr) colors.error else colors.success
+                            color = if (uiState.statusIsError) colors.error else colors.success
                         )
                     }
                 }
@@ -358,6 +357,7 @@ fun DataUsageScreen(
         QuotaEditorSheet(
             initial = currentCfg,
             isSaving = uiState.isSaving,
+            serverError = uiState.statusMessage?.takeIf { uiState.statusIsError },
             onDismiss = viewModel::dismissSheets,
             onSave = viewModel::saveTrafficLimit
         )
@@ -368,6 +368,7 @@ fun DataUsageScreen(
         CalibrateUsageSheet(
             currentUsedMb = initialUsedMb,
             isSaving = uiState.isSaving,
+            serverError = uiState.statusMessage?.takeIf { uiState.statusIsError },
             onDismiss = viewModel::dismissSheets,
             onConfirmCalibrate = viewModel::calibrateTrafficStatistics
         )
@@ -390,15 +391,25 @@ fun DataUsageScreen(
 private fun QuotaEditorSheet(
     initial: TrafficLimitSettings,
     isSaving: Boolean,
+    serverError: String? = null,
     onDismiss: () -> Unit,
     onSave: (enabled: Boolean, size: String, unitCode: String, startDate: Int) -> Unit
 ) {
     val spacing = AirtelTheme.spacing
     val colors = AirtelTheme.colors
-    var limitEnabled by remember(initial) { mutableStateOf(initial.limitEnabled) }
-    var limitSize by remember(initial) { mutableStateOf(initial.limitSize.ifEmpty { "500" }) }
-    var unitCode by remember(initial) { mutableStateOf(initial.unitCode) }
-    var startDateText by remember(initial) { mutableStateOf(initial.startDate.toString()) }
+    var hasEdited by remember { mutableStateOf(false) }
+    var limitEnabled by remember { mutableStateOf(initial.limitEnabled) }
+    var limitSize by remember { mutableStateOf(initial.limitSize.ifEmpty { "500" }) }
+    var unitCode by remember { mutableStateOf(initial.unitCode) }
+    var startDateText by remember { mutableStateOf(initial.startDate.toString()) }
+    LaunchedEffect(initial) {
+        if (!hasEdited) {
+            limitEnabled = initial.limitEnabled
+            limitSize = initial.limitSize.ifEmpty { "500" }
+            unitCode = initial.unitCode
+            startDateText = initial.startDate.toString()
+        }
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
     var pendingStartConfirm by remember { mutableStateOf<Triple<Boolean, String, Int>?>(null) }
 
@@ -432,12 +443,12 @@ private fun QuotaEditorSheet(
                 title = stringResource(R.string.usage_limit_switch_label),
                 checked = limitEnabled,
                 enabled = !isSaving,
-                onCheckedChange = { limitEnabled = it }
+                onCheckedChange = { hasEdited = true; limitEnabled = it }
             )
 
             OutlinedTextField(
                 value = limitSize,
-                onValueChange = { limitSize = it.filter { ch -> ch in '0'..'9' }; errorText = null },
+                onValueChange = { hasEdited = true; limitSize = it.filter { ch -> ch in '0'..'9' }; errorText = null },
                 label = { Text(stringResource(R.string.usage_limit_size_label)) },
                 enabled = limitEnabled && !isSaving,
                 singleLine = true,
@@ -450,7 +461,7 @@ private fun QuotaEditorSheet(
                 units.forEachIndexed { idx, (code, label) ->
                     SegmentedButton(
                         selected = unitCode == code,
-                        onClick = { unitCode = code },
+                        onClick = { hasEdited = true; unitCode = code },
                         enabled = limitEnabled && !isSaving,
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = units.size)
                     ) {
@@ -461,7 +472,7 @@ private fun QuotaEditorSheet(
 
             OutlinedTextField(
                 value = startDateText,
-                onValueChange = { startDateText = it.filter { ch -> ch in '0'..'9' }; errorText = null },
+                onValueChange = { hasEdited = true; startDateText = it.filter { ch -> ch in '0'..'9' }; errorText = null },
                 label = { Text(stringResource(R.string.usage_start_day_label)) },
                 enabled = !isSaving,
                 singleLine = true,
@@ -485,9 +496,10 @@ private fun QuotaEditorSheet(
                 }
             }
 
-            if (errorText != null) {
+            val displayError = errorText ?: serverError
+            if (displayError != null) {
                 Text(
-                    text = errorText!!,
+                    text = displayError,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error
                 )
@@ -550,6 +562,7 @@ private fun QuotaEditorSheet(
 private fun CalibrateUsageSheet(
     currentUsedMb: Double,
     isSaving: Boolean,
+    serverError: String? = null,
     onDismiss: () -> Unit,
     onConfirmCalibrate: (targetUsedMb: Double) -> Unit
 ) {
@@ -575,6 +588,7 @@ private fun CalibrateUsageSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = spacing.xl)
                 .padding(bottom = spacing.xl),
             verticalArrangement = Arrangement.spacedBy(spacing.md)
@@ -614,9 +628,10 @@ private fun CalibrateUsageSheet(
                 }
             }
 
-            if (errorText != null) {
+            val displayError = errorText ?: serverError
+            if (displayError != null) {
                 Text(
-                    text = errorText!!,
+                    text = displayError,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.error
                 )

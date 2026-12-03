@@ -7,15 +7,10 @@ import com.airtel.monitor.core.network.RouterSettings
 import com.airtel.monitor.core.network.RouterTransport
 import com.airtel.monitor.core.network.SettingsWriter
 import com.airtel.monitor.core.util.SensitiveFormatters
-import com.airtel.monitor.data.dto.encodeBase64Utf8
-import com.airtel.monitor.data.model.AlgSettings
-import com.airtel.monitor.data.model.FirewallLevel
 import com.airtel.monitor.data.model.LogGrade
 import com.airtel.monitor.data.model.ScheduledRebootConfig
 import com.airtel.monitor.data.remote.SpeedTestRunner
-import com.airtel.monitor.data.repository.SecurityRepository
 import com.airtel.monitor.data.repository.SystemRepository
-import com.airtel.monitor.ui.feature.security.SecurityViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +36,7 @@ import org.junit.Before
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class SecurityAndSystemTest {
+class SystemToolsTest {
 
     private class FakeTransport : RouterTransport {
         val requests = mutableListOf<JSONObject>()
@@ -103,15 +98,7 @@ class SecurityAndSystemTest {
     }
 
     @Test
-    fun `sensitive formatters validate router password and mask identifiers`() {
-        assertNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "NewPass!23", "NewPass!23"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("", "NewPass!23", "NewPass!23"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "short!1A", "mismatch"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "NoSpace !23", "NoSpace !23"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "lowercase!1", "lowercase!1"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "NoSymbol123", "NoSymbol123"))
-        assertNotNull(SensitiveFormatters.validateRouterPassword("OldPass!1", "OldPass!1", "OldPass!1"))
-
+    fun `sensitive formatters mask identifiers and validate log size`() {
         assertEquals("•••••••••••9012", SensitiveFormatters.maskIdentifier("860123456789012"))
         assertEquals("REDACTED", SensitiveFormatters.maskIdentifier("REDACTED"))
         assertEquals("2d 00h 00m", SensitiveFormatters.formatUptimeSeconds("172800"))
@@ -121,71 +108,7 @@ class SecurityAndSystemTest {
     }
 
     @Test
-    fun `security repository and viewmodel save firewall and alg flags with verification`() = runTest(testDispatcher) {
-        var currentFwSwitch = "1"
-        var currentFwLevel = "low"
-        var currentAlg = mutableMapOf(
-            "L2TPSW_Flag" to "1",
-            "IPSecSW_Flag" to "1",
-            "H323SW_Flag" to "1",
-            "RTSPSW_Flag" to "1",
-            "SIPSW_Flag" to "0",
-            "FTPSW_Flag" to "1",
-            "PPTPSW_Flag" to "1"
-        )
-
-        transport.onJson(367, "GET") {
-            JSONObject()
-                .put("success", true)
-                .put("fw_switch", currentFwSwitch)
-                .put("level", currentFwLevel)
-        }
-        transport.onJson(367, "POST") { req ->
-            currentFwSwitch = req.getString("fw_switch")
-            currentFwLevel = req.getString("level")
-            JSONObject().put("success", true)
-        }
-        transport.onJson(504, "GET") {
-            JSONObject(currentAlg as Map<*, *>).put("success", true)
-        }
-        transport.onJson(504, "POST") { req ->
-            currentAlg.keys.forEach { k -> currentAlg[k] = req.getString(k) }
-            JSONObject().put("success", true)
-        }
-
-        val repo = SecurityRepository(session, writer)
-        val messages = mutableListOf<String>()
-        val vm = SecurityViewModel(repo, ioDispatcher = testDispatcher) { messages += it }
-        advanceUntilIdle()
-
-        assertTrue(vm.uiState.value.firewallEnabled)
-        assertEquals(FirewallLevel.LOW, vm.uiState.value.firewallLevel)
-        assertFalse(vm.uiState.value.alg.sip)
-
-        vm.saveFirewall(enabled = true, level = FirewallLevel.HIGH)
-        advanceUntilIdle()
-        assertEquals(FirewallLevel.HIGH, vm.uiState.value.firewallLevel)
-
-        vm.saveAlg(
-            AlgSettings(
-                l2tp = false,
-                ipsec = true,
-                h323 = true,
-                rtsp = true,
-                sip = true,
-                ftp = false,
-                pptp = true
-            )
-        )
-        advanceUntilIdle()
-        assertFalse(vm.uiState.value.alg.l2tp)
-        assertTrue(vm.uiState.value.alg.sip)
-        assertFalse(vm.uiState.value.alg.ftp)
-        assertEquals("ALG settings saved", messages.last())
-    }
-
-    @Test
-    fun `system repository parses 207 about, syslog, scheduled reboot, log settings, and cmd 102 password update`() = runTest(testDispatcher) {
+    fun `system repository parses 207 about, syslog, scheduled reboot and log settings`() = runTest(testDispatcher) {
         transport.onJson(207, "GET") {
             JSONObject()
                 .put("success", true)
@@ -243,28 +166,16 @@ class SecurityAndSystemTest {
             JSONObject().put("success", true).put("message", "0")
         }
 
-        transport.onJson(102, "POST") { req ->
-            if (req.getString("old_passwd") == encodeBase64Utf8("Wrong!11")) {
-                JSONObject().put("success", false).put("message", "passwd error")
-            } else {
-                JSONObject().put("success", true).put("message", "success")
-            }
-        }
-
         val repo = SystemRepository(session, writer)
         val prefsFlow = MutableStateFlow(AppPreferencesSnapshot())
-        var savedNewPassword: String? = null
-        var refreshCount = 0
         val statuses = mutableListOf<String>()
         val vm = SystemToolsViewModel(
             systemRepository = repo,
             preferencesFlow = prefsFlow,
-            updateSavedPassword = { savedNewPassword = it },
             routerSession = session,
             speedTestRunner = SpeedTestRunner(),
             ioDispatcher = testDispatcher,
-            onStatusMessage = { statuses += it },
-            onForcePollRefresh = { refreshCount++ }
+            onStatusMessage = { statuses += it }
         )
         advanceUntilIdle()
 
@@ -297,26 +208,36 @@ class SecurityAndSystemTest {
         vm.clearSysLog()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.sysLogLines.isEmpty())
+        assertEquals("System logs cleared", statuses.last())
+    }
 
-        // Wrong old password returns inline error without updating saved credentials
-        vm.changeAdminPassword("Wrong!11", "NewPass!23", "NewPass!23")
+    @Test
+    fun `system tools marks log settings restricted when cmd 322 returns LIMITED_ACCESS`() = runTest(testDispatcher) {
+        transport.onJson(207, "GET") {
+            JSONObject().put("success", true).put("real_device", "ZLT X17U").put("idu_dev_type", "ZLT W154R PLUS")
+        }
+        transport.onJson(322, "GET") {
+            JSONObject().put("success", false).put("message", "LIMITED_ACCESS")
+        }
+        transport.onRaw(17, "GET") { "Jan 1 00:00:01 router ready\n" }
+
+        val repo = SystemRepository(session, writer)
+        val vm = SystemToolsViewModel(
+            systemRepository = repo,
+            preferencesFlow = MutableStateFlow(AppPreferencesSnapshot()),
+            routerSession = session,
+            speedTestRunner = SpeedTestRunner(),
+            ioDispatcher = testDispatcher,
+            onStatusMessage = {}
+        )
         advanceUntilIdle()
-        assertEquals("Current router password is incorrect", vm.uiState.value.passwordError)
-        assertNull(savedNewPassword)
 
-        // Valid password updates saved password, resets session, triggers poll refresh
-        vm.changeAdminPassword("OldPassword!1", "NewPass!23", "NewPass!23")
+        assertEquals("ZLT X17U", vm.uiState.value.aboutInfo?.oduModel)
+        assertTrue(vm.uiState.value.logSettingsAccessDenied)
+        vm.loadSysLog()
         advanceUntilIdle()
-        assertNull(vm.uiState.value.passwordError)
-        assertEquals("NewPass!23", savedNewPassword)
-        assertNull(session.currentSessionId())
-        assertEquals(1, refreshCount)
-
-        val passReq = transport.sent(102, "POST").last()
-        assertEquals(3, passReq.getInt("subcmd"))
-        assertEquals(encodeBase64Utf8("OldPassword!1"), passReq.getString("old_passwd"))
-        assertEquals(encodeBase64Utf8("NewPass!23"), passReq.getString("newPasswd"))
-        assertEquals("Router admin password updated", statuses.last())
+        assertTrue(vm.uiState.value.logSettingsAccessDenied)
+        assertEquals(listOf("Jan 1 00:00:01 router ready"), vm.uiState.value.sysLogLines)
     }
 
     @Test

@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * Fetches and caches `cmd 80` UI feature/visibility flags for the active router session.
  */
 class FeatureFlagRepository(
-    private val session: RouterSession
+    private val session: RouterSession,
+    /** Called with each freshly parsed `cmd 80` so the active router profile can store its model/operator. */
+    private val onLoaded: (RouterFeatureFlags) -> Unit = {}
 ) {
     private val _flags = MutableStateFlow(RouterFeatureFlags())
     val flags: StateFlow<RouterFeatureFlags> = _flags.asStateFlow()
@@ -30,6 +32,7 @@ class FeatureFlagRepository(
             is RouterResult.Ok -> {
                 val parsed = RouterFeatureFlags.fromJson80(res.data)
                 _flags.value = parsed
+                runCatching { onLoaded(parsed) }
                 RouterResult.Ok(parsed)
             }
             is RouterResult.NotLoggedIn -> res

@@ -3,6 +3,7 @@ package com.airtel.monitor.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,13 +16,6 @@ abstract class BaseRouterWidgetProvider(
     private val layoutResId: Int,
     private val expanded: Boolean
 ) : AppWidgetProvider() {
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH_WIDGET) {
-            RouterMonitorScheduler.enqueueImmediateWidgetRefresh(context)
-        }
-    }
 
     override fun onUpdate(
         context: Context,
@@ -85,7 +79,7 @@ abstract class BaseRouterWidgetProvider(
         val refreshIntent = PendingIntent.getBroadcast(
             context,
             if (expanded) 102 else 101,
-            Intent(context, this::class.java).apply { action = ACTION_REFRESH_WIDGET },
+            Intent(context, RouterWidgetRefreshReceiver::class.java).apply { action = ACTION_REFRESH_WIDGET },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshIntent)
@@ -106,6 +100,14 @@ class RouterWidgetExpandedProvider : BaseRouterWidgetProvider(
     layoutResId = R.layout.widget_router_expanded,
     expanded = true
 )
+
+class RouterWidgetRefreshReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == BaseRouterWidgetProvider.ACTION_REFRESH_WIDGET) {
+            RouterMonitorScheduler.enqueueImmediateWidgetRefresh(context)
+        }
+    }
+}
 
 object RouterWidgetUpdater {
     fun pushUpdate(context: Context) {

@@ -71,7 +71,7 @@ object RouterNotificationHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun dispatchAlerts(context: Context, alerts: List<MonitorAlert>) {
+    fun dispatchAlerts(context: Context, alerts: List<MonitorAlert>, routerName: String = "router") {
         if (alerts.isEmpty()) return
         ensureChannels(context)
         if (!hasNotificationPermission(context)) return
@@ -111,18 +111,18 @@ object RouterNotificationHelper {
                     ID_CONNECTIVITY,
                     CHANNEL_CONNECTIVITY,
                     context.getString(R.string.notif_unreachable_title),
-                    context.getString(R.string.notif_unreachable_body)
+                    context.getString(R.string.notif_unreachable_body, routerName)
                 )
                 MonitorAlert.RouterRecovered -> QuotaSpec(
                     ID_CONNECTIVITY,
                     CHANNEL_CONNECTIVITY,
                     context.getString(R.string.notif_recovered_title),
-                    context.getString(R.string.notif_recovered_body)
+                    context.getString(R.string.notif_recovered_body, routerName)
                 )
             }
 
             val notification = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_router)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

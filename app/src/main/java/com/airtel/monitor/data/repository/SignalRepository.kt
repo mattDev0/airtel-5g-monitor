@@ -30,6 +30,11 @@ class SignalRepository(
     private val _neighborCells = MutableStateFlow<List<NeighborCell>>(emptyList())
     val neighborCells: StateFlow<List<NeighborCell>> = _neighborCells.asStateFlow()
 
+    fun reset() {
+        _lockSettings.value = null
+        _neighborCells.value = emptyList()
+    }
+
     fun loadNeighborCells(): RouterResult<List<NeighborCell>> {
         return when (val res = session.execute(282)) {
             is RouterResult.Ok -> {
@@ -58,6 +63,8 @@ class SignalRepository(
                 cellRes is RouterResult.NotLoggedIn -> cellRes
                 bandRes is RouterResult.Unreachable -> bandRes
                 cellRes is RouterResult.Unreachable -> cellRes
+                bandRes is RouterResult.LimitedAccess -> bandRes
+                cellRes is RouterResult.LimitedAccess -> cellRes
                 else -> RouterResult.BadResponse("Could not read lock settings from router")
             }
         }

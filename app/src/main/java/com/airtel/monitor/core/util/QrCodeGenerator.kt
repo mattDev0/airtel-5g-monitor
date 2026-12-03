@@ -10,6 +10,7 @@ object QrCodeGenerator {
 
     private const val MODE_BYTE = 0b0100
     private const val FORMAT_EC_M = 0b00 // L=01, M=00, Q=11, H=10
+    private const val FORMAT_EC_L = 0b01
     private const val FORMAT_MASK = 0x5412
 
     private data class VersionSpec(
@@ -39,6 +40,17 @@ object QrCodeGenerator {
         VersionSpec(8, intArrayOf(6, 24, 42), ecPerBlock = 22, g1Blocks = 2, g1DataBytes = 38, g2Blocks = 2, g2DataBytes = 39),
         VersionSpec(9, intArrayOf(6, 26, 46), ecPerBlock = 22, g1Blocks = 3, g1DataBytes = 36, g2Blocks = 2, g2DataBytes = 37),
         VersionSpec(10, intArrayOf(6, 28, 50), ecPerBlock = 26, g1Blocks = 4, g1DataBytes = 43, g2Blocks = 1, g2DataBytes = 44)
+    )
+
+    // ISO/IEC 18004 Version 10 Error Correction Level L (271-byte capacity) for oversized Wi-Fi payloads.
+    private val VERSION_10_EC_L = VersionSpec(
+        version = 10,
+        alignmentCenters = intArrayOf(6, 28, 50),
+        ecPerBlock = 18,
+        g1Blocks = 2,
+        g1DataBytes = 68,
+        g2Blocks = 2,
+        g2DataBytes = 69
     )
 
     private val GF_EXP = IntArray(512)
@@ -92,7 +104,29 @@ object QrCodeGenerator {
         val bytes = content.toByteArray(StandardCharsets.UTF_8)
         val spec = VERSIONS.firstOrNull { bytes.size <= it.maxByteCapacity }
             ?: throw IllegalArgumentException("QR payload exceeds 213-byte capacity (${bytes.size} bytes)")
+        return encodeWithSpec(bytes, spec, FORMAT_EC_M)
+    }
 
+    /** Encodes with EC Level M up to 213 bytes and falls back to Version 10 EC Level L up to 271 bytes. */
+    fun encodeWithFallback(content: String): List<List<Boolean>> {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
+        val specM = VERSIONS.firstOrNull { bytes.size <= it.maxByteCapacity }
+        if (specM != null) {
+            return encodeWithSpec(bytes, specM, FORMAT_EC_M)
+        }
+        if (bytes.size <= VERSION_10_EC_L.maxByteCapacity) {
+            return encodeWithSpec(bytes, VERSION_10_EC_L, FORMAT_EC_L)
+        }
+        throw IllegalArgumentException(
+            "QR payload exceeds ${VERSION_10_EC_L.maxByteCapacity}-byte capacity (${bytes.size} bytes)"
+        )
+    }
+
+    private fun encodeWithSpec(
+        bytes: ByteArray,
+        spec: VersionSpec,
+        formatEcBits: Int
+    ): List<List<Boolean>> {
         val codewords = buildFinalCodewords(bytes, spec)
         val size = spec.size
         val modules = Array(size) { BooleanArray(size) }
@@ -105,7 +139,7 @@ object QrCodeGenerator {
         var bestPenalty = Int.MAX_VALUE
         for (mask in 0 until 8) {
             val candidate = applyMask(modules, isFunction, size, mask)
-            writeFormatBits(candidate, size, mask)
+            writeFormatBits(candidate, size, mask, formatEcBits)
             val penalty = computePenalty(candidate, size)
             if (penalty < bestPenalty) {
                 bestPenalty = penalty
@@ -114,7 +148,7 @@ object QrCodeGenerator {
         }
 
         val finalMatrix = applyMask(modules, isFunction, size, bestMask)
-        writeFormatBits(finalMatrix, size, bestMask)
+        writeFormatBits(finalMatrix, size, bestMask, formatEcBits)
         return List(size) { r -> List(size) { c -> finalMatrix[r][c] } }
     }
 
@@ -351,8 +385,13 @@ object QrCodeGenerator {
         }
     }
 
-    private fun writeFormatBits(modules: Array<BooleanArray>, size: Int, mask: Int) {
-        val data = (FORMAT_EC_M shl 3) or mask
+    private fun writeFormatBits(
+        modules: Array<BooleanArray>,
+        size: Int,
+        mask: Int,
+        formatEcBits: Int = FORMAT_EC_M
+    ) {
+        val data = (formatEcBits shl 3) or mask
         var rem = data
         repeat(10) {
             rem = (rem shl 1) xor (((rem ushr 9) and 1) * 0x537)

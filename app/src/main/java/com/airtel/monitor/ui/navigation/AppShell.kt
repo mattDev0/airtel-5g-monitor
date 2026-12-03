@@ -5,9 +5,12 @@
 
 package com.airtel.monitor.ui.navigation
 
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,8 +76,6 @@ import com.airtel.monitor.ui.feature.messages.MessagesScreen
 import com.airtel.monitor.ui.feature.messages.MessagesViewModel
 import com.airtel.monitor.ui.feature.onboarding.OnboardingScreen
 import com.airtel.monitor.ui.feature.onboarding.OnboardingViewModel
-import com.airtel.monitor.ui.feature.security.SecurityScreen
-import com.airtel.monitor.ui.feature.security.SecurityViewModel
 import com.airtel.monitor.ui.feature.settings.SettingsHubScreen
 import com.airtel.monitor.ui.feature.settings.SettingsHubViewModel
 import com.airtel.monitor.ui.feature.signal.AlignmentScreen
@@ -93,7 +94,11 @@ fun AppShell(
 ) {
     val shellState by shellViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    if (shellState.preferencesLoaded && !shellState.onboardingCompleted) {
+    if (!shellState.preferencesLoaded) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        return
+    }
+    if (!shellState.onboardingCompleted) {
         val gatewayInfo = remember { GatewayDetector.detect(context) }
         val onboardingVm: OnboardingViewModel = viewModel(
             factory = OnboardingViewModel.factory(
@@ -123,7 +128,6 @@ fun AppShell(
     val isAlignmentFullScreen = currentDestination?.hasRoute(AlignmentRoute::class) == true ||
         currentDestination?.hasRoute(MessagesRoute::class) == true ||
         currentDestination?.hasRoute(DataUsageRoute::class) == true ||
-        currentDestination?.hasRoute(SecurityRoute::class) == true ||
         currentDestination?.hasRoute(SystemToolsRoute::class) == true ||
         currentDestination?.hasRoute(OnboardingRoute::class) == true
     val selectedTab = when {
@@ -203,6 +207,7 @@ fun AppShell(
                             isPaused = shellState.isPaused,
                             pollInterval = shellState.pollIntervalSeconds,
                             routerHost = shellState.routerHost,
+                            brandTitle = shellState.brandTitle,
                             smsUnreadCount = shellState.smsUnreadCount,
                             onOpenSms = { navController.navigate(MessagesRoute) { launchSingleTop = true } },
                             onTogglePause = shellViewModel::togglePause,
@@ -215,11 +220,23 @@ fun AppShell(
                         )
 
                         ConnectionStatusBanner(
-                            visible = shellState.isAuthError || shellState.connectionStatus == ConnectionStatus.DISCONNECTED,
+                            // The new-router banner already explains why the saved router can't be reached.
+                            visible = shellState.unknownGateway == null && (
+                                shellState.isAuthError ||
+                                    shellState.connectionStatus == ConnectionStatus.DISCONNECTED ||
+                                    shellState.connectionStatus == ConnectionStatus.RECONNECTING
+                                ),
                             isAuthError = shellState.isAuthError,
                             routerHost = shellState.routerHost,
                             onRetry = shellViewModel::forceRefresh,
                             onOpenSettings = { navigateToTab(TopLevelDestination.SETTINGS) },
+                            modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs)
+                        )
+
+                        NewRouterBanner(
+                            gatewayIp = shellState.unknownGateway,
+                            onAdd = { navController.navigate(OnboardingRoute) { launchSingleTop = true } },
+                            onDismiss = shellViewModel::dismissUnknownGateway,
                             modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs)
                         )
                     }
@@ -265,7 +282,7 @@ fun AppShell(
                                 SignalScreen(
                                     viewModel = signalVm,
                                     contentPadding = listContentPadding,
-                                    onOpenAlignment = { navController.navigate(AlignmentRoute) },
+                                    onOpenAlignment = { navController.navigate(AlignmentRoute) { launchSingleTop = true } },
                                     sharedTransitionScope = this@SharedTransitionLayout,
                                     animatedVisibilityScope = this
                                 )
@@ -287,8 +304,6 @@ fun AppShell(
                                     viewModel = settingsVm,
                                     contentPadding = listContentPadding,
                                     onOpenMessages = { navController.navigate(MessagesRoute) { launchSingleTop = true } },
-                                    onOpenDataUsage = { navController.navigate(DataUsageRoute) { launchSingleTop = true } },
-                                    onOpenSecurity = { navController.navigate(SecurityRoute) { launchSingleTop = true } },
                                     onOpenSystemTools = { navController.navigate(SystemToolsRoute) { launchSingleTop = true } },
                                     onOpenSetupWizard = { navController.navigate(OnboardingRoute) { launchSingleTop = true } }
                                 )
@@ -321,20 +336,8 @@ fun AppShell(
                                     onBack = { navController.popBackStack() }
                                 )
                             }
-                            composable<SecurityRoute> {
-                                val securityVm: SecurityViewModel = viewModel(factory = SecurityViewModel.factory(container))
-                                SecurityScreen(
-                                    viewModel = securityVm,
-                                    onBack = { navController.popBackStack() }
-                                )
-                            }
                             composable<SystemToolsRoute> {
-                                val systemVm: SystemToolsViewModel = viewModel(
-                                    factory = SystemToolsViewModel.factory(
-                                        container = container,
-                                        onForcePollRefresh = shellViewModel::forceRefresh
-                                    )
-                                )
+                                val systemVm: SystemToolsViewModel = viewModel(factory = SystemToolsViewModel.factory(container))
                                 SystemToolsScreen(
                                     viewModel = systemVm,
                                     onBack = { navController.popBackStack() }
@@ -368,6 +371,52 @@ fun AppShell(
             tier = ConfirmTier.DESTRUCTIVE,
             requiredConfirmationText = stringResource(R.string.reboot_confirm_token)
         )
+    }
+}
+
+@Composable
+private fun NewRouterBanner(
+    gatewayIp: String?,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val spacing = AirtelTheme.spacing
+    AnimatedVisibility(visible = gatewayIp != null) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = AirtelTheme.shapes.tile,
+            color = MaterialTheme.colorScheme.secondaryContainer
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.md, vertical = spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Router,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.shell_new_router_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = stringResource(R.string.shell_new_router_body, gatewayIp.orEmpty()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_new_router_dismiss)) }
+                FilledTonalButton(onClick = onAdd) { Text(stringResource(R.string.shell_new_router_add)) }
+            }
+        }
     }
 }
 

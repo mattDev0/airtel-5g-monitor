@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.airtel.monitor.core.di.AppContainer
-import com.airtel.monitor.core.network.PollingMode
 import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.errorMessage
 import com.airtel.monitor.data.model.LockSettings
@@ -39,6 +38,7 @@ data class SignalUiState(
     val lockLoading: Boolean = false,
     val lockSaving: Boolean = false,
     val lockMessage: String? = null,
+    val lockAccessDenied: Boolean = false,
     val alignmentSnapshot: AlignmentSnapshot? = null,
     val alignmentSoundEnabled: Boolean = true,
     val bestSinr: Float? = null,
@@ -64,8 +64,9 @@ class SignalViewModel(
 ) : ViewModel() {
 
     private val local = MutableStateFlow(LocalSignalState())
-    private var initialNeighborsLoaded = false
+    private var loadedNeighborsProfileId: String? = null
     private var alignmentActive = false
+    private var alignmentToken: Long? = null
     private var lastReadingSnapshot: AlignmentSnapshot? = null
 
     val uiState: StateFlow<SignalUiState> = combine(
@@ -96,6 +97,7 @@ class SignalViewModel(
             lockLoading = loc.lockLoading,
             lockSaving = loc.lockSaving,
             lockMessage = loc.lockMessage,
+            lockAccessDenied = loc.lockAccessDenied,
             alignmentSnapshot = alignment,
             alignmentSoundEnabled = loc.alignmentSoundEnabled,
             bestSinr = loc.bestSinr,
@@ -109,6 +111,26 @@ class SignalViewModel(
 
     init {
         viewModelScope.launch {
+            var lastId: String? = null
+            container.preferencesRepository.preferencesFlow.collect { prefs ->
+                val id = prefs.activeProfileId
+                if (lastId != null && lastId != id) {
+                    loadedNeighborsProfileId = null
+                    local.update {
+                        it.copy(
+                            lockMessage = null,
+                            lockAccessDenied = false,
+                            bestSinr = null,
+                            bestRsrp = null,
+                            alignmentSinrHistory = emptyList(),
+                            alignmentRsrpHistory = emptyList()
+                        )
+                    }
+                }
+                lastId = id
+            }
+        }
+        viewModelScope.launch {
             container.statusRepository.alignmentSnapshot
                 .filterNotNull()
                 .collect { snap ->
@@ -119,8 +141,9 @@ class SignalViewModel(
     }
 
     fun ensureNeighborsLoaded() {
-        if (initialNeighborsLoaded) return
-        initialNeighborsLoaded = true
+        val activeId = container.preferencesRepository.preferencesFlow.value.activeProfileId
+        if (loadedNeighborsProfileId == activeId) return
+        loadedNeighborsProfileId = activeId
         loadNeighborCells()
     }
 
@@ -149,28 +172,41 @@ class SignalViewModel(
 
     fun enterAlignmentMode() {
         alignmentActive = true
+        if (alignmentToken == null) {
+            alignmentToken = container.pollingCoordinator.acquireAlignmentMode()
+        }
         val current = container.statusRepository.alignmentSnapshot.value
         val hasMetrics = current != null && (current.primaryRsrp != null || current.primarySinr != null)
         lastReadingSnapshot = if (hasMetrics) current else null
         val seededAtMs = if (hasMetrics) clock() else 0L
-        local.update {
-            it.copy(
-                bestSinr = current?.primarySinr,
-                bestRsrp = current?.primaryRsrp,
-                alignmentSinrHistory = listOfNotNull(current?.primarySinr),
-                alignmentRsrpHistory = listOfNotNull(current?.primaryRsrp),
-                alignmentLastReadingAtMs = seededAtMs,
-                alignmentReadingSeq = 0
-            )
+        local.update { prev ->
+            val shouldSeed = prev.bestSinr == null &&
+                prev.bestRsrp == null &&
+                prev.alignmentSinrHistory.isEmpty() &&
+                prev.alignmentRsrpHistory.isEmpty()
+            if (shouldSeed) {
+                prev.copy(
+                    bestSinr = current?.primarySinr,
+                    bestRsrp = current?.primaryRsrp,
+                    alignmentSinrHistory = listOfNotNull(current?.primarySinr),
+                    alignmentRsrpHistory = listOfNotNull(current?.primaryRsrp),
+                    alignmentLastReadingAtMs = seededAtMs,
+                    alignmentReadingSeq = 0
+                )
+            } else {
+                prev.copy(
+                    alignmentLastReadingAtMs = if (hasMetrics) seededAtMs else prev.alignmentLastReadingAtMs
+                )
+            }
         }
-        container.pollingCoordinator.setMode(PollingMode.ALIGNMENT)
     }
 
     fun exitAlignmentMode() {
         if (!alignmentActive) return
         alignmentActive = false
         lastReadingSnapshot = null
-        container.pollingCoordinator.setMode(PollingMode.NORMAL)
+        alignmentToken?.let { container.pollingCoordinator.releaseAlignmentMode(it) }
+        alignmentToken = null
     }
 
     fun toggleAlignmentSound() {
@@ -237,7 +273,13 @@ class SignalViewModel(
             local.update {
                 it.copy(
                     lockLoading = false,
-                    lockMessage = if (res is RouterResult.Ok) it.lockMessage else "Could not read lock settings from the router"
+                    lockAccessDenied = res is RouterResult.LimitedAccess,
+                    lockMessage = when (res) {
+                        is RouterResult.Ok -> it.lockMessage
+                        // e.g. the MTN X17U's `admin` web login: locks need the router's root account.
+                        is RouterResult.LimitedAccess -> "This router login can't read or change band and cell locks"
+                        else -> "Could not read lock settings from the router"
+                    }
                 )
             }
         }
@@ -285,6 +327,7 @@ class SignalViewModel(
         val lockLoading: Boolean = false,
         val lockSaving: Boolean = false,
         val lockMessage: String? = null,
+        val lockAccessDenied: Boolean = false,
         val alignmentSoundEnabled: Boolean = true,
         val bestSinr: Float? = null,
         val bestRsrp: Float? = null,

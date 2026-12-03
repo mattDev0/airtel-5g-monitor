@@ -51,14 +51,3 @@ data class LanConfig(
         dhcpEnabled = dhcpEnabled
     )
 }
-
-/** SIM lock / PIN / PUK telemetry read from `cmd 113` and `cmd 134` (`QUERY_SIM_STATUS`). */
-data class SimPinState(
-    val simInserted: Boolean = true,
-    val cardType: String = "",
-    val pinLockEnabled: Boolean = false,
-    val pinRequired: Boolean = false,
-    val pukRequired: Boolean = false,
-    val pinAttemptsLeft: Int = 3,
-    val pukAttemptsLeft: Int = 10
-)

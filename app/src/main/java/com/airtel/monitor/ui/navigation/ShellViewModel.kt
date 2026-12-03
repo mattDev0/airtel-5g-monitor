@@ -10,6 +10,7 @@ import com.airtel.monitor.core.di.AppContainer
 import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.errorMessage
 import com.airtel.monitor.data.model.ConnectionStatus
+import com.airtel.monitor.data.model.RouterOperator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,7 +32,10 @@ data class ShellUiState(
     val preferencesLoaded: Boolean = false,
     val onboardingCompleted: Boolean = true,
     val showRebootConfirm: Boolean = false,
-    val isRebooting: Boolean = false
+    val isRebooting: Boolean = false,
+    val brandTitle: String = RouterOperator.AIRTEL.brandTitle,
+    /** Gateway of a Wi-Fi no saved router owns; non-null shows the "add this router" banner. */
+    val unknownGateway: String? = null
 )
 
 class ShellViewModel(
@@ -48,7 +52,8 @@ class ShellViewModel(
         container.preferencesRepository.preferencesFlow,
         container.statusRepository.smsUnreadCount,
         container.statusRepository.lastError,
-        localState
+        localState,
+        container.routerProfiles.unknownGateway
     ) { values ->
         val status = values[0] as ConnectionStatus
         val paused = values[1] as Boolean
@@ -56,6 +61,7 @@ class ShellViewModel(
         val smsUnread = values[3] as Int
         val lastErr = values[4] as? RouterResult<*>
         val local = values[5] as LocalShellState
+        val unknownGateway = values[6] as String?
         ShellUiState(
             connectionStatus = status,
             isPaused = paused,
@@ -67,7 +73,9 @@ class ShellViewModel(
             preferencesLoaded = prefs.isLoaded,
             onboardingCompleted = prefs.onboardingCompleted,
             showRebootConfirm = local.showRebootConfirm,
-            isRebooting = local.isRebooting
+            isRebooting = local.isRebooting,
+            brandTitle = (prefs.activeProfile?.operator ?: RouterOperator.UNKNOWN).brandTitle,
+            unknownGateway = unknownGateway
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShellUiState())
 
@@ -77,6 +85,10 @@ class ShellViewModel(
         if (!paused) {
             container.pollingCoordinator.triggerImmediateRefresh(includeSlow = false)
         }
+    }
+
+    fun dismissUnknownGateway() {
+        container.routerProfiles.dismissUnknownGateway()
     }
 
     fun forceRefresh() {

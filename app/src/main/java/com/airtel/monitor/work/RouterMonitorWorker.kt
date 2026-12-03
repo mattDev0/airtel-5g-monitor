@@ -1,5 +1,6 @@
 package com.airtel.monitor.work
 
+import com.airtel.monitor.data.model.RouterOperator
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -13,6 +14,8 @@ import com.airtel.monitor.domain.MonitorObservation
 import com.airtel.monitor.widget.RouterWidgetUpdater
 import com.airtel.monitor.widget.WidgetFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -35,11 +38,20 @@ class RouterMonitorWorker(
         }
 
         val wifiInfo = GatewayDetector.detect(applicationContext)
-        val onRouterWifi = GatewayDetector.isOnExpectedRouterWifi(
-            wifiConnected = wifiInfo.isWifiConnected,
-            gatewayIp = wifiInfo.gatewayIp,
-            configuredHost = prefs.routerHost
-        )
+        // Pick the saved router that owns this Wi-Fi (switching to it if needed). On a gateway no saved
+        // router matches, skip: it's not one of ours. If the gateway can't be read, fall back to the
+        // old subnet check against the active router.
+        val onRouterWifi = if (!wifiInfo.isWifiConnected) {
+            false
+        } else if (wifiInfo.gatewayIp.isNullOrBlank()) {
+            GatewayDetector.isOnExpectedRouterWifi(
+                wifiConnected = true,
+                gatewayIp = null,
+                configuredHost = prefs.routerHost
+            )
+        } else {
+            container.routerProfiles.syncToGateway(wifiInfo.gatewayIp) != null
+        }
 
         // Never count unreachable failures or hit LAN router when not connected to the router's Wi-Fi.
         if (!onRouterWifi) {
@@ -53,7 +65,8 @@ class RouterMonitorWorker(
         val pollResult = container.statusRepository.pollFast(forceSlow = true)
         val observation = when (pollResult) {
             is RouterResult.Ok -> {
-                val state = pollResult.data
+                val enrichedDevices = container.deviceRepository.enrichDevices(pollResult.data.devices)
+                val state = pollResult.data.copy(devices = enrichedDevices)
                 val snapshot = WidgetFormatter.buildSnapshot(
                     state = state,
                     dailyEntries = container.dailyUsageStore.history.value
@@ -61,8 +74,14 @@ class RouterMonitorWorker(
                 container.widgetStore.save(snapshot)
                 RouterWidgetUpdater.pushUpdate(applicationContext)
 
-                val usedPercent = state.monthlyUsage.progressFraction?.let { (it * 100f).toInt() }
-                val activeMacs = state.devices
+                val limitMb = state.monthlyUsage.limitMb
+                val usedMb = state.monthlyUsage.usedMb
+                val usedPercent = if (state.monthlyUsage.limitEnabled && limitMb != null && limitMb > 0.0 && usedMb != null) {
+                    ((usedMb / limitMb) * 100.0).toInt().coerceAtLeast(0)
+                } else {
+                    null
+                }
+                val activeMacs = enrichedDevices
                     .filter { !it.isRouter && it.isOnline }
                     .map { it.mac }
                     .toSet()
@@ -75,6 +94,7 @@ class RouterMonitorWorker(
                     activeDeviceMacs = activeMacs
                 )
             }
+            is RouterResult.NotLoggedIn -> null
             is RouterResult.Unreachable -> {
                 container.widgetStore.markDisconnected()
                 RouterWidgetUpdater.pushUpdate(applicationContext)
@@ -85,17 +105,24 @@ class RouterMonitorWorker(
             }
         }
 
-        if (prefs.backgroundMonitorEnabled) {
-            val prevState = container.monitorStateStore.read()
-            val config = MonitorAlertConfig(
-                notifyQuotaWarning = prefs.notifyQuotaWarning,
-                notifyNewSms = prefs.notifyNewSms,
-                notifyNewDevice = prefs.notifyNewDevice,
-                notifyUnreachable = prefs.notifyUnreachable
-            )
-            val eval = MonitorAlertEvaluator.evaluate(prevState, config, observation)
-            container.monitorStateStore.write(eval.nextState)
-            RouterNotificationHelper.dispatchAlerts(applicationContext, eval.alerts)
+        if (prefs.backgroundMonitorEnabled && !isImmediateRefresh && observation != null) {
+            alertMutex.withLock {
+                val prevState = container.monitorStateStore.read()
+                val config = MonitorAlertConfig(
+                    notifyQuotaWarning = prefs.notifyQuotaWarning,
+                    notifyNewSms = prefs.notifyNewSms,
+                    notifyNewDevice = prefs.notifyNewDevice,
+                    notifyUnreachable = prefs.notifyUnreachable
+                )
+                val eval = MonitorAlertEvaluator.evaluate(prevState, config, observation)
+                container.monitorStateStore.write(eval.nextState)
+                RouterNotificationHelper.dispatchAlerts(
+                    applicationContext,
+                    eval.alerts,
+                    routerName = (container.preferencesRepository.preferencesFlow.value.activeProfile?.operator
+                        ?: RouterOperator.UNKNOWN).routerName
+                )
+            }
         }
 
         Result.success()
@@ -113,5 +140,6 @@ class RouterMonitorWorker(
 
     companion object {
         const val KEY_IMMEDIATE_WIDGET_REFRESH = "immediate_widget_refresh"
+        private val alertMutex = Mutex()
     }
 }

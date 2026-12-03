@@ -3,11 +3,13 @@ package com.airtel.monitor.data.remote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -29,8 +31,9 @@ class SpeedTestRunner(
     ): Result = withContext(Dispatchers.IO) {
         val normalizedBase = baseUrl.trimEnd('/')
         val rtts = mutableListOf<Double>()
+        val samples = pingSamples.coerceAtLeast(1)
 
-        for (i in 0 until pingSamples.coerceAtLeast(1)) {
+        for (i in 0 until samples) {
             currentCoroutineContext().ensureActive()
             val req = Request.Builder()
                 .url("$normalizedBase/__down?bytes=0&t=${System.nanoTime()}")
@@ -39,12 +42,13 @@ class SpeedTestRunner(
                 .build()
             val t0 = System.nanoTime()
             try {
-                client.newCall(req).execute().use { resp ->
+                executeCancellable(req) { resp ->
                     if (!resp.isSuccessful) {
-                        return@withContext Result.Error("Speed test latency probe returned HTTP ${resp.code}")
+                        return@executeCancellable Result.Error("Speed test latency probe returned HTTP ${resp.code}")
                     }
                     resp.body?.close()
-                }
+                    null
+                }?.let { return@withContext it }
             } catch (e: IOException) {
                 return@withContext Result.Error("Speed test failed: ${e.message ?: "Network error"}")
             }
@@ -54,7 +58,7 @@ class SpeedTestRunner(
             val currentJitter = computeJitter(rtts)
             onProgress(
                 "Measuring ping...",
-                (i + 1).toFloat() / pingSamples * 0.2f,
+                (i + 1).toFloat() / samples * 0.2f,
                 currentPing,
                 currentJitter,
                 null,
@@ -104,7 +108,7 @@ class SpeedTestRunner(
         var totalBytes = 0L
         var lastEmitNs = startNs
 
-        client.newCall(req).execute().use { resp ->
+        executeCancellable(req) { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}")
             }
@@ -176,7 +180,7 @@ class SpeedTestRunner(
             .post(body)
             .build()
 
-        client.newCall(req).execute().use { resp ->
+        executeCancellable(req) { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}")
             }
@@ -184,6 +188,21 @@ class SpeedTestRunner(
         }
         val elapsedSec = ((System.nanoTime() - startNs).coerceAtLeast(1_000_000L)) / 1_000_000_000.0
         return (uploadBytes.toLong() * 8.0) / (elapsedSec * 1_000_000.0)
+    }
+
+    private suspend inline fun <T> executeCancellable(
+        req: Request,
+        block: (Response) -> T
+    ): T {
+        val call = client.newCall(req)
+        val handle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        return try {
+            call.execute().use(block)
+        } finally {
+            handle.dispose()
+        }
     }
 
     sealed interface Result {

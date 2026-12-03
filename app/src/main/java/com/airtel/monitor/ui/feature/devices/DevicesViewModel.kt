@@ -16,32 +16,23 @@ import com.airtel.monitor.data.model.DevicePresenceFilter
 import com.airtel.monitor.data.model.DeviceSort
 import com.airtel.monitor.data.model.MacFilterRule
 import com.airtel.monitor.data.model.MacFilterSnapshot
-import com.airtel.monitor.data.model.ParentalControlSnapshot
-import com.airtel.monitor.data.model.ParentalSpeedRule
-import com.airtel.monitor.data.model.ParentalTimeRule
-import com.airtel.monitor.data.model.ParentalUrlRule
 import com.airtel.monitor.data.model.RouterFeatureFlags
 import com.airtel.monitor.data.model.StaticDhcpLease
 import com.airtel.monitor.data.repository.DeviceRepository
 import com.airtel.monitor.data.repository.LanRepository
-import com.airtel.monitor.data.repository.ParentalControlRepository
 import com.airtel.monitor.data.repository.SecurityRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-enum class DevicePolicySheet {
-    STATIC_LEASES,
-    MAC_FILTER,
-    PARENTAL_CONTROL
-}
 
 @Immutable
 data class DevicesUiState(
@@ -60,17 +51,11 @@ data class DevicesUiState(
     val renameTarget: DeviceItem? = null,
     val featureFlags: RouterFeatureFlags = RouterFeatureFlags(),
     val staticLeases: List<StaticDhcpLease> = emptyList(),
-    val staticLeasesLoading: Boolean = false,
     val staticLeasesSaving: Boolean = false,
     val macFilter: MacFilterSnapshot = MacFilterSnapshot(),
-    val macFilterLoading: Boolean = false,
     val macFilterSaving: Boolean = false,
-    val parental: ParentalControlSnapshot = ParentalControlSnapshot(),
-    val parentalLoading: Boolean = false,
-    val parentalSaving: Boolean = false,
-    val activePolicySheet: DevicePolicySheet? = null,
-    val prefillDevice: DeviceItem? = null,
-    val policyErrorMessage: String? = null
+    val macFilterAccessDenied: Boolean = false,
+    val maskSensitive: Boolean = true
 ) {
     fun isMacReserved(mac: String): Boolean {
         val norm = Phase71Validators.normalizeMac(mac) ?: return false
@@ -98,9 +83,10 @@ class DevicesViewModel(
     private val onStatusMessage: (String) -> Unit = {},
     private val lanRepository: LanRepository? = null,
     private val securityRepository: SecurityRepository? = null,
-    private val parentalControlRepository: ParentalControlRepository? = null,
     private val featureFlagsFlow: StateFlow<RouterFeatureFlags> = MutableStateFlow(RouterFeatureFlags()),
-    private val ensureFeatureFlagsLoaded: suspend () -> Unit = {}
+    private val ensureFeatureFlagsLoaded: suspend () -> Unit = {},
+    private val maskSensitiveFlow: Flow<Boolean> = MutableStateFlow(true),
+    private val activeProfileIdFlow: Flow<String> = MutableStateFlow("")
 ) : ViewModel() {
 
     constructor(container: AppContainer) : this(
@@ -110,24 +96,54 @@ class DevicesViewModel(
         onStatusMessage = container::emitStatusMessage,
         lanRepository = container.lanRepository,
         securityRepository = container.securityRepository,
-        parentalControlRepository = container.parentalControlRepository,
         featureFlagsFlow = container.featureFlagRepository.flags,
-        ensureFeatureFlagsLoaded = { container.featureFlagRepository.ensureLoaded() }
+        ensureFeatureFlagsLoaded = { container.featureFlagRepository.ensureLoaded() },
+        maskSensitiveFlow = container.preferencesRepository.preferencesFlow.map { it.maskSensitive },
+        activeProfileIdFlow = container.preferencesRepository.preferencesFlow.map { it.activeProfileId }
     )
 
     private val local = MutableStateFlow(LocalDevicesState())
     private val emptyLeasesFlow = MutableStateFlow<List<StaticDhcpLease>>(emptyList())
     private val emptyMacFlow = MutableStateFlow(MacFilterSnapshot())
-    private val emptyParentalFlow = MutableStateFlow(ParentalControlSnapshot())
-    private var policiesLoadedOnce = false
+    private var flagsLoaded = false
+    private var staticLeasesLoaded = false
+    private var macFilterLoaded = false
+
+    init {
+        viewModelScope.launch {
+            var lastId: String? = null
+            activeProfileIdFlow.collect { id ->
+                if (lastId != null && lastId != id) {
+                    flagsLoaded = false
+                    staticLeasesLoaded = false
+                    macFilterLoaded = false
+                    local.update { it.copy(selectedKey = null, macFilterAccessDenied = false) }
+                }
+                lastId = id
+            }
+        }
+        viewModelScope.launch {
+            deviceRepository.devices.collect { allDevices ->
+                val selected = local.value.selectedKey
+                if (selected != null && allDevices.none { deviceKey(it) == selected }) {
+                    local.update { it.copy(selectedKey = null) }
+                }
+            }
+        }
+    }
 
     private val policyCombinedFlow = combine(
         lanRepository?.staticLeases ?: emptyLeasesFlow,
         securityRepository?.macFilter ?: emptyMacFlow,
-        parentalControlRepository?.snapshot ?: emptyParentalFlow,
-        featureFlagsFlow
-    ) { leases, mac, parental, flags ->
-        PolicyState(leases = leases, macFilter = mac, parental = parental, featureFlags = flags)
+        featureFlagsFlow,
+        maskSensitiveFlow
+    ) { leases, mac, flags, maskSensitive ->
+        PolicyState(
+            leases = leases,
+            macFilter = mac,
+            featureFlags = flags,
+            maskSensitive = maskSensitive
+        )
     }
 
     val uiState: StateFlow<DevicesUiState> = combine(
@@ -166,28 +182,23 @@ class DevicesViewModel(
             renameTarget = loc.renameTarget,
             featureFlags = policies.featureFlags,
             staticLeases = policies.leases,
-            staticLeasesLoading = loc.staticLeasesLoading,
             staticLeasesSaving = loc.staticLeasesSaving,
             macFilter = policies.macFilter,
-            macFilterLoading = loc.macFilterLoading,
             macFilterSaving = loc.macFilterSaving,
-            parental = policies.parental,
-            parentalLoading = loc.parentalLoading,
-            parentalSaving = loc.parentalSaving,
-            activePolicySheet = loc.activePolicySheet,
-            prefillDevice = loc.prefillDevice,
-            policyErrorMessage = loc.policyErrorMessage
+            macFilterAccessDenied = loc.macFilterAccessDenied,
+            maskSensitive = policies.maskSensitive
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DevicesUiState())
 
     fun ensurePoliciesLoaded() {
-        if (policiesLoadedOnce) return
-        policiesLoadedOnce = true
-        viewModelScope.launch(ioDispatcher) {
-            ensureFeatureFlagsLoaded()
+        if (!flagsLoaded) {
+            viewModelScope.launch(ioDispatcher) {
+                ensureFeatureFlagsLoaded()
+                flagsLoaded = true
+            }
         }
-        if (lanRepository != null) loadStaticLeases()
-        if (securityRepository != null) loadMacFilter()
+        if (lanRepository != null && !staticLeasesLoaded) loadStaticLeases()
+        if (securityRepository != null && !macFilterLoaded) loadMacFilter()
     }
 
     fun setPresenceFilter(filter: DevicePresenceFilter) {
@@ -232,65 +243,12 @@ class DevicesViewModel(
         local.update { it.copy(renameTarget = null) }
     }
 
-    fun openPolicySheet(sheet: DevicePolicySheet, prefillDevice: DeviceItem? = null) {
-        local.update {
-            it.copy(
-                activePolicySheet = sheet,
-                prefillDevice = prefillDevice,
-                policyErrorMessage = null
-            )
-        }
-        when (sheet) {
-            DevicePolicySheet.STATIC_LEASES -> loadStaticLeases()
-            DevicePolicySheet.MAC_FILTER -> loadMacFilter()
-            DevicePolicySheet.PARENTAL_CONTROL -> loadParentalControl()
-        }
-    }
-
-    fun dismissPolicySheet() {
-        local.update {
-            it.copy(
-                activePolicySheet = null,
-                prefillDevice = null,
-                policyErrorMessage = null
-            )
-        }
-    }
-
-    fun loadStaticLeases() {
+    /** Loads reservations so the list can badge reserved devices. */
+    private fun loadStaticLeases() {
         val repo = lanRepository ?: return
         viewModelScope.launch {
-            local.update { it.copy(staticLeasesLoading = true, policyErrorMessage = null) }
             val res = withContext(ioDispatcher) { repo.loadStaticLeases() }
-            local.update {
-                it.copy(
-                    staticLeasesLoading = false,
-                    policyErrorMessage = if (res is RouterResult.Ok) null else res.errorMessage()
-                )
-            }
-        }
-    }
-
-    fun saveStaticLeases(leases: List<StaticDhcpLease>) {
-        val repo = lanRepository ?: return
-        if (local.value.staticLeasesSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(staticLeasesSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) {
-                repo.saveStaticLeases(
-                    leases = leases,
-                    syncIpMacBinding = uiState.value.featureFlags.dhcpIpMacBindingSync
-                )
-            }
-            when (res) {
-                is RouterResult.Ok -> {
-                    local.update { it.copy(staticLeasesSaving = false, activePolicySheet = null, policyErrorMessage = null) }
-                    onStatusMessage("Static DHCP leases updated")
-                }
-                else -> {
-                    local.update { it.copy(staticLeasesSaving = false, policyErrorMessage = res.errorMessage()) }
-                }
-            }
+            if (res is RouterResult.Ok) staticLeasesLoaded = true
         }
     }
 
@@ -303,7 +261,7 @@ class DevicesViewModel(
         }
         if (local.value.staticLeasesSaving) return
         viewModelScope.launch {
-            local.update { it.copy(staticLeasesSaving = true, policyErrorMessage = null) }
+            local.update { it.copy(staticLeasesSaving = true) }
             val current = withContext(ioDispatcher) {
                 repo.loadStaticLeases().getOrNull() ?: uiState.value.staticLeases
             }
@@ -325,57 +283,20 @@ class DevicesViewModel(
         }
     }
 
-    fun loadMacFilter() {
+    /** Loads the MAC filter so the list can badge blocked devices. */
+    private fun loadMacFilter() {
         val repo = securityRepository ?: return
         viewModelScope.launch {
-            local.update { it.copy(macFilterLoading = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.loadMacFilter() }
-            local.update {
-                it.copy(
-                    macFilterLoading = false,
-                    policyErrorMessage = if (res is RouterResult.Ok) null else res.errorMessage()
-                )
-            }
-        }
-    }
-
-    fun saveMacFilterRules(rules: List<MacFilterRule>) {
-        val repo = securityRepository ?: return
-        if (local.value.macFilterSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(macFilterSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) {
-                repo.saveMacFilterRules(rules = rules, acceptAllOverride = uiState.value.macFilter.acceptAllIpv4)
-            }
-            when (res) {
+            when (withContext(ioDispatcher) { repo.loadMacFilter() }) {
                 is RouterResult.Ok -> {
-                    local.update { it.copy(macFilterSaving = false, activePolicySheet = null, policyErrorMessage = null) }
-                    onStatusMessage("MAC filter rules applied")
+                    macFilterLoaded = true
+                    local.update { it.copy(macFilterAccessDenied = false) }
                 }
-                else -> {
-                    local.update { it.copy(macFilterSaving = false, policyErrorMessage = res.errorMessage()) }
+                is RouterResult.LimitedAccess -> {
+                    macFilterLoaded = true
+                    local.update { it.copy(macFilterAccessDenied = true) }
                 }
-            }
-        }
-    }
-
-    fun saveMacDefaultPolicy(acceptAll: Boolean) {
-        val repo = securityRepository ?: return
-        if (local.value.macFilterSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(macFilterSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.saveDefaultFilterPolicy(acceptAll) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    local.update { it.copy(macFilterSaving = false, policyErrorMessage = null) }
-                    onStatusMessage(
-                        if (acceptAll) "MAC default policy set to Blacklist (allow all except listed)"
-                        else "MAC default policy set to Whitelist (allow listed only)"
-                    )
-                }
-                else -> {
-                    local.update { it.copy(macFilterSaving = false, policyErrorMessage = res.errorMessage()) }
-                }
+                else -> Unit
             }
         }
     }
@@ -389,7 +310,7 @@ class DevicesViewModel(
         }
         if (local.value.macFilterSaving) return
         viewModelScope.launch {
-            local.update { it.copy(macFilterSaving = true, policyErrorMessage = null) }
+            local.update { it.copy(macFilterSaving = true) }
             val current = withContext(ioDispatcher) {
                 repo.loadMacFilter().getOrNull() ?: uiState.value.macFilter
             }
@@ -429,99 +350,18 @@ class DevicesViewModel(
             val res = withContext(ioDispatcher) {
                 repo.saveMacFilterRules(rules = nextRules, acceptAllOverride = acceptAll)
             }
-            local.update { it.copy(macFilterSaving = false) }
-            if (res is RouterResult.Ok) {
-                onStatusMessage(
+            local.update {
+                it.copy(
+                    macFilterSaving = false,
+                    macFilterAccessDenied = it.macFilterAccessDenied || res is RouterResult.LimitedAccess
+                )
+            }
+            when (res) {
+                is RouterResult.Ok -> onStatusMessage(
                     if (wasBlocked) "Unblocked ${device.alias}" else "Blocked ${device.alias}"
                 )
-            } else {
-                onStatusMessage("Error: ${res.errorMessage()}")
-            }
-        }
-    }
-
-    fun loadParentalControl() {
-        val repo = parentalControlRepository ?: return
-        viewModelScope.launch {
-            local.update { it.copy(parentalLoading = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.loadAll() }
-            local.update {
-                it.copy(
-                    parentalLoading = false,
-                    policyErrorMessage = if (res is RouterResult.Ok) null else res.errorMessage()
-                )
-            }
-        }
-    }
-
-    fun setParentalEnabled(enabled: Boolean) {
-        val repo = parentalControlRepository ?: return
-        if (local.value.parentalSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(parentalSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.setEnabled(enabled) }
-            local.update {
-                it.copy(
-                    parentalSaving = false,
-                    policyErrorMessage = if (res is RouterResult.Ok) null else res.errorMessage()
-                )
-            }
-            if (res is RouterResult.Ok) {
-                onStatusMessage(if (enabled) "Parental controls enabled" else "Parental controls disabled")
-            }
-        }
-    }
-
-    fun saveParentalSpeedRules(rules: List<ParentalSpeedRule>) {
-        val repo = parentalControlRepository ?: return
-        if (local.value.parentalSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(parentalSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.saveSpeedRules(rules) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = null) }
-                    onStatusMessage("Speed limit rules saved")
-                }
-                else -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = res.errorMessage()) }
-                }
-            }
-        }
-    }
-
-    fun saveParentalUrlRules(rules: List<ParentalUrlRule>) {
-        val repo = parentalControlRepository ?: return
-        if (local.value.parentalSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(parentalSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.saveUrlRules(rules) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = null) }
-                    onStatusMessage("Blocked URL rules saved")
-                }
-                else -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = res.errorMessage()) }
-                }
-            }
-        }
-    }
-
-    fun saveParentalTimeRules(rules: List<ParentalTimeRule>) {
-        val repo = parentalControlRepository ?: return
-        if (local.value.parentalSaving) return
-        viewModelScope.launch {
-            local.update { it.copy(parentalSaving = true, policyErrorMessage = null) }
-            val res = withContext(ioDispatcher) { repo.saveTimeRules(rules) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = null) }
-                    onStatusMessage("Schedule rules saved")
-                }
-                else -> {
-                    local.update { it.copy(parentalSaving = false, policyErrorMessage = res.errorMessage()) }
-                }
+                is RouterResult.LimitedAccess -> onStatusMessage("This router login can't change MAC filtering")
+                else -> onStatusMessage("Error: ${res.errorMessage()}")
             }
         }
     }
@@ -621,8 +461,8 @@ class DevicesViewModel(
     private data class PolicyState(
         val leases: List<StaticDhcpLease> = emptyList(),
         val macFilter: MacFilterSnapshot = MacFilterSnapshot(),
-        val parental: ParentalControlSnapshot = ParentalControlSnapshot(),
-        val featureFlags: RouterFeatureFlags = RouterFeatureFlags()
+        val featureFlags: RouterFeatureFlags = RouterFeatureFlags(),
+        val maskSensitive: Boolean = true
     )
 
     private data class LocalDevicesState(
@@ -632,15 +472,9 @@ class DevicesViewModel(
         val searchQuery: String = "",
         val selectedKey: String? = null,
         val renameTarget: DeviceItem? = null,
-        val staticLeasesLoading: Boolean = false,
         val staticLeasesSaving: Boolean = false,
-        val macFilterLoading: Boolean = false,
         val macFilterSaving: Boolean = false,
-        val parentalLoading: Boolean = false,
-        val parentalSaving: Boolean = false,
-        val activePolicySheet: DevicePolicySheet? = null,
-        val prefillDevice: DeviceItem? = null,
-        val policyErrorMessage: String? = null
+        val macFilterAccessDenied: Boolean = false
     )
 
     companion object {

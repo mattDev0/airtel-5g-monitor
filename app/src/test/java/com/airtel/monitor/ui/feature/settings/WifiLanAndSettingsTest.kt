@@ -14,8 +14,6 @@ import com.airtel.monitor.data.model.CellularMetrics
 import com.airtel.monitor.data.model.RouterState
 import com.airtel.monitor.data.repository.LanRepository
 import com.airtel.monitor.data.repository.MobileRepository
-import com.airtel.monitor.data.repository.SimRepository
-import com.airtel.monitor.data.repository.SystemRepository
 import com.airtel.monitor.data.repository.WifiRepository
 import com.airtel.monitor.data.repository.WifiRepository.WifiBand
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +35,7 @@ import org.junit.Before
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class WifiLanSimAndSettingsTest {
+class WifiLanAndSettingsTest {
 
     private class FakeTransport : RouterTransport {
         val requests = mutableListOf<JSONObject>()
@@ -48,6 +46,7 @@ class WifiLanSimAndSettingsTest {
             on(232) { JSONObject().put("success", true).put("token", "CHALLENGE") }
             on(100) { JSONObject().put("success", true).put("sessionId", "SID") }
             on(233) { JSONObject().put("success", true).put("token", "WT-${++tokenSeq}") }
+            on(417) { JSONObject().put("success", true).put("wifiStatus", "1") }
         }
 
         fun on(cmd: Int, method: String? = null, handler: (JSONObject) -> JSONObject) {
@@ -178,7 +177,10 @@ class WifiLanSimAndSettingsTest {
 
         val post24 = transport.sent(2, "POST").single()
         assertEquals(encodeBase64Utf8("Lagos_5G"), post24.getString("ssid"))
-        assertEquals("32", post24.getString("maxStaNum"))
+        assertFalse(post24.has("maxStaNum"))
+        assertFalse(post24.has("wifimac"))
+        assertFalse(post24.has("ssidList"))
+        assertFalse(post24.has("cipherSuite"))
         assertEquals(1, transport.sent(211, "POST").size)
     }
 
@@ -239,52 +241,6 @@ class WifiLanSimAndSettingsTest {
     }
 
     @Test
-    fun `sim repository handles status lock toggle and wrong pin remaining attempts`() = runTest(testDispatcher) {
-        var pinSwitch = "0"
-        var pinLeft = 3
-        transport.on(113, "GET") {
-            JSONObject().put("success", true).put("sim_status", "1").put("current_card_type", "USIM")
-        }
-        transport.on(134, "GET") {
-            JSONObject()
-                .put("success", true)
-                .put("lock_pin_switch", pinSwitch)
-                .put("lock_pin_flag", "0")
-                .put("lock_puk_flag", "0")
-                .put("pin_left_times", pinLeft.toString())
-                .put("puk_left_times", "10")
-        }
-        transport.on(51, "POST") { req ->
-            if (req.optString("pin") == "1234") {
-                pinSwitch = req.optString("enable", pinSwitch)
-                JSONObject().put("success", true).put("message", "0")
-            } else {
-                pinLeft -= 1
-                JSONObject().put("success", true).put("message", "1")
-            }
-        }
-
-        val simRepo = SimRepository(session, writer)
-        val wrong = simRepo.setPinLockEnabled(enable = true, pin = "9999")
-        assertTrue(wrong is RouterResult.BadResponse)
-        assertEquals(2, simRepo.state.value?.pinAttemptsLeft)
-
-        val ok = simRepo.setPinLockEnabled(enable = true, pin = "1234") as RouterResult.Ok
-        assertTrue(ok.data.pinLockEnabled)
-        assertEquals("1", transport.sent(51, "POST").last().getString("subcmd"))
-
-        val changeRes = simRepo.changePin(oldPin = "1234", newPin = "5678")
-        assertTrue(changeRes is RouterResult.Ok)
-        val changePost = transport.sent(51, "POST").last()
-        assertEquals("4", changePost.getString("subcmd"))
-        assertEquals("2", changePost.getString("enable"))
-        assertEquals("1234", changePost.getString("pin"))
-        assertEquals("5678", changePost.getString("pinPasswordChange"))
-        assertFalse(changePost.has("passwordChange"))
-        assertFalse(changePost.has("passwordConfirm"))
-    }
-
-    @Test
     fun `settings viewmodel auto updates router host when gateway changes`() = runTest(testDispatcher) {
         var lanState = JSONObject()
             .put("success", true)
@@ -337,9 +293,7 @@ class WifiLanSimAndSettingsTest {
             routerStateFlow = routerFlow,
             wifiRepository = WifiRepository(session, writer),
             lanRepository = LanRepository(session, writer),
-            simRepository = SimRepository(session, writer),
             mobileRepository = MobileRepository(session, writer),
-            systemRepository = SystemRepository(session),
             emitStatusMessage = {},
             onIntervalChanged = {},
             triggerRefresh = { refreshCount++ },

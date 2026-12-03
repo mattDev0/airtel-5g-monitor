@@ -55,7 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airtel.monitor.R
 import com.airtel.monitor.data.dto.formatCaSummary
+import com.airtel.monitor.data.model.NetworkModeCatalog
 import com.airtel.monitor.data.model.RouterState
+import com.airtel.monitor.domain.CarrierTech
 import com.airtel.monitor.ui.components.LockEditorSheet
 import com.airtel.monitor.ui.designsystem.CarrierRow
 import com.airtel.monitor.ui.designsystem.ConfirmSheet
@@ -312,8 +314,9 @@ fun SignalScreen(
                     }
                 ) {
                     uiState.neighborCells.forEach { cell ->
+                        val chLabel = if (cell.tech == CarrierTech.NR) "ARFCN" else "EARFCN"
                         SettingValueRow(
-                            label = "${cell.tech.name} · EARFCN ${cell.earfcn} · PCI ${cell.pci}",
+                            label = "${cell.tech.name} · $chLabel ${cell.earfcn} · PCI ${cell.pci}",
                             value = "${cell.rsrp} dBm / ${cell.sinr} dB"
                         )
                     }
@@ -334,7 +337,7 @@ fun SignalScreen(
                 ) {
                     StatTile(
                         label = "Mode",
-                        value = mode.networkMode.ifEmpty { "-" },
+                        value = NetworkModeCatalog.labelFor(mode.networkMode, emptyList()).takeIf { it != "--" } ?: "-",
                         modifier = Modifier.weight(1f, fill = true)
                     )
                     StatTile(
@@ -361,7 +364,7 @@ fun SignalScreen(
 
                 OutlinedButton(
                     onClick = { showRescanConfirm = true },
-                    enabled = !uiState.rescanBusy,
+                    enabled = state.cellLock.flightModeOn != true && !uiState.rescanBusy,
                     modifier = Modifier.fillMaxWidth(),
                     shapes = ButtonDefaults.shapes()
                 ) {
@@ -394,6 +397,7 @@ fun SignalScreen(
             isLoading = uiState.lockLoading,
             isSaving = uiState.lockSaving,
             message = uiState.lockMessage,
+            canRetry = !uiState.lockAccessDenied,
             onDismiss = viewModel::dismissLockEditor,
             onReload = viewModel::loadLocks,
             onSaveBands = viewModel::saveBandLock,

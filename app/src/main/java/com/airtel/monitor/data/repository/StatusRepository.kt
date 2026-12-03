@@ -1,5 +1,7 @@
 package com.airtel.monitor.data.repository
 
+import com.airtel.monitor.data.dto.FlowRateWindow
+import com.airtel.monitor.data.model.RouterModel
 import com.airtel.monitor.core.network.AliasLookup
 import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.RouterSession
@@ -40,7 +42,9 @@ class StatusRepository(
     private val aliasLookup: AliasLookup,
     private val clock: () -> Long = System::currentTimeMillis,
     private val dailyUsageStore: DailyUsageStore? = null,
-    private val featureFlagRepository: FeatureFlagRepository? = null
+    private val featureFlagRepository: FeatureFlagRepository? = null,
+    private val routerModel: () -> RouterModel = { RouterModel.UNKNOWN },
+    private val routerHost: () -> String = { "" }
 ) {
     private val _routerState = MutableStateFlow<RouterState?>(null)
     val routerState: StateFlow<RouterState?> = _routerState.asStateFlow()
@@ -87,6 +91,7 @@ class StatusRepository(
     private var cachedDeviceInfo207: JSONObject = JSONObject()
     private var cachedTraffic337: JSONObject = JSONObject()
     private var cachedStatusBar394: JSONObject = JSONObject()
+    private var locksRestricted: Boolean = false
 
     var peakDlMbps: Double = 0.0
         private set
@@ -98,6 +103,7 @@ class StatusRepository(
         prevWanRxBytes = null
         prevWanTxBytes = null
         prevWanTimeMs = 0
+        flowRate.reset()
         lastSlowPollTimeMs = 0
         cachedLatestChart = JSONObject()
         cachedCell160 = JSONObject()
@@ -107,10 +113,15 @@ class StatusRepository(
         cachedDeviceInfo207 = JSONObject()
         cachedTraffic337 = JSONObject()
         cachedStatusBar394 = JSONObject()
+        locksRestricted = false
         history.clear()
         liveSignalPoints.clear()
         baselineHistory1018 = emptyList()
         lastSignalSampleMs = 0L
+        _routerState.value = null
+        _lastNet205.value = null
+        _history1018.value = emptyList()
+        _smsUnreadCount.value = 0
         _signalHistory.value = emptyList()
         _alignmentSnapshot.value = null
         peakDlMbps = 0.0
@@ -182,13 +193,17 @@ class StatusRepository(
         refreshSlowData(nowMs, force = forceSlow || lastSlowPollTimeMs == 0L)
         val latestChart = cachedLatestChart
 
-        val (rxKbps, txKbps) = computeWanSpeed(nowMs)
+        val (rxKbps, txKbps) = if (routerModel().speedFromFlowCounters) {
+            computeFlowSpeed(nowMs, net205)
+        } else {
+            computeWanSpeed(nowMs)
+        }
         val dlMbps = roundTo2((rxKbps * 8.0) / 1024.0)
         val ulMbps = roundTo2((txKbps * 8.0) / 1024.0)
         if (dlMbps > peakDlMbps) peakDlMbps = dlMbps
         if (ulMbps > peakUlMbps) peakUlMbps = ulMbps
 
-        val devices = parseDevices(dhcp, dash, wifi5g, wifi24g, aliasLookup)
+        val devices = parseDevices(dhcp, dash, wifi5g, wifi24g, aliasLookup, routerHost = routerHost())
         val routerInfo133 = cachedRouterInfo133
         val cellular = parseCellularMetrics(
             sysStatus = sysStatus,
@@ -302,7 +317,7 @@ class StatusRepository(
             }
         )
 
-        val monthlyUsage = parseMonthlyUsage(net205, dash, cachedTraffic337)
+        val monthlyUsage = parseMonthlyUsage(net205, dash, cachedTraffic337, swapMonthlyDirections = routerModel().swapsMonthlyDirections)
         dailyUsageStore?.recordSample(nowMs, monthlyUsage)
 
         val state = RouterState(
@@ -353,6 +368,17 @@ class StatusRepository(
             _lastError.value = res
         }
         return res
+    }
+
+    private val flowRate = FlowRateWindow()
+
+    /** X20: speed from cmd 205's cumulative MB counters, averaged over a window. */
+    private fun computeFlowSpeed(nowMs: Long, net205: JSONObject): Pair<Double, Double> {
+        val dl = net205.optString("flow_dl", "").trim().toDoubleOrNull()
+        val ul = net205.optString("flow_ul", "").trim().toDoubleOrNull()
+        if (dl == null || ul == null) return Pair(0.0, 0.0)
+        val (rx, tx) = flowRate.add(nowMs, dl, ul)
+        return Pair(roundTo2(rx), roundTo2(tx))
     }
 
     private fun computeWanSpeed(nowMs: Long): Pair<Double, Double> {
@@ -418,15 +444,23 @@ class StatusRepository(
             }
         }
 
-        session.execute(160).getOrNull()?.let { cell ->
-            if (cell.optBoolean("success", true) && cell.length() > 1) {
-                cachedCell160 = cell
+        if (!locksRestricted) {
+            val cellRes = session.execute(160)
+            cellRes.getOrNull()?.let { cell ->
+                if (cell.optBoolean("success", true) && cell.length() > 1) {
+                    cachedCell160 = cell
+                }
             }
-        }
 
-        session.execute(161).getOrNull()?.let { band ->
-            if (band.optBoolean("success", true) && band.length() > 1) {
-                cachedBand161 = band
+            val bandRes = session.execute(161)
+            bandRes.getOrNull()?.let { band ->
+                if (band.optBoolean("success", true) && band.length() > 1) {
+                    cachedBand161 = band
+                }
+            }
+
+            if (cellRes is RouterResult.LimitedAccess && bandRes is RouterResult.LimitedAccess) {
+                locksRestricted = true
             }
         }
 

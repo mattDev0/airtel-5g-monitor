@@ -41,7 +41,7 @@ class ZltRouterClient(
     private val wifiRepo = WifiRepository(session, writer)
     private val mobileRepo = MobileRepository(session, writer, statusRepo)
     private val lanRepo = LanRepository(session, writer)
-    private val systemRepo = SystemRepository(session)
+    private val systemRepo = SystemRepository(session, writer)
 
     val peakDlMbps: Double
         get() = statusRepo.peakDlMbps

@@ -30,6 +30,12 @@ class LanRepository(
     private val _staticLeases = MutableStateFlow<List<StaticDhcpLease>>(emptyList())
     val staticLeases: StateFlow<List<StaticDhcpLease>> = _staticLeases.asStateFlow()
 
+    fun reset() {
+        _dnsConfig.value = null
+        _lanConfig.value = null
+        _staticLeases.value = emptyList()
+    }
+
     fun loadDns(): RouterResult<DnsConfig> {
         return when (val res = session.execute(3)) {
             is RouterResult.Ok -> {
@@ -130,6 +136,14 @@ class LanRepository(
                 is RouterResult.Ok -> error("unreachable")
             }
         }
+        if ((res.data.has("success") && !res.data.optBoolean("success", false)) ||
+            (!res.data.optBoolean("success", false) && res.data.optString("lanIp", "").isBlank())
+        ) {
+            return RouterResult.BadResponse(
+                res.data.optString("message", "").ifEmpty { "Router did not return LAN configuration" },
+                res.data.toString()
+            )
+        }
         val cfg = parseLanConfig(res.data)
         _lanConfig.value = cfg
         _dnsConfig.value = cfg.toDnsConfig()
@@ -219,12 +233,15 @@ class LanRepository(
                         false
                     } else if (dhcpEnabled) {
                         readBack.optString("ipBegin") == cleanBegin &&
-                            readBack.optString("ipEnd") == cleanEnd
+                            readBack.optString("ipEnd") == cleanEnd &&
+                            readBack.optString("expireTime") == cleanExpire
                     } else {
                         true
                     }
                 },
-                parseResult = ::parseLanConfig
+                parseResult = ::parseLanConfig,
+                verifyRetries = 8,
+                verifyDelayMs = 2000L
             )
         )
 
@@ -289,43 +306,6 @@ class LanRepository(
             normalized.add(StaticDhcpLease(ip = ip, mac = mac))
         }
 
-        if (syncIpMacBinding) {
-            val bindingArray = JSONArray()
-            normalized.forEach { item ->
-                bindingArray.put(
-                    JSONObject().apply {
-                        put("remark", "IP Reservation")
-                        put("ip", item.ip)
-                        put("enableRule", true)
-                        put("ippro", "IPV4")
-                        put("mac", item.mac)
-                        put("flag", "1")
-                    }
-                )
-            }
-            val bindRes = writer.write(
-                WriteSpec(
-                    cmd = 24,
-                    readCmd = 24,
-                    readExtra = mapOf("getfun" to true),
-                    buildPayload = { mapOf("success" to true, "datas" to bindingArray) },
-                    verify = { readBack -> parseStaticLeases(readBack).size == normalized.size },
-                    parseResult = { Unit },
-                    verifyRetries = 2,
-                    verifyDelayMs = 400L
-                )
-            )
-            if (bindRes !is RouterResult.Ok) {
-                @Suppress("UNCHECKED_CAST")
-                return bindRes as RouterResult<List<StaticDhcpLease>>
-            }
-            val applyRes = writer.applyFilter()
-            if (applyRes !is RouterResult.Ok) {
-                @Suppress("UNCHECKED_CAST")
-                return applyRes as RouterResult<List<StaticDhcpLease>>
-            }
-        }
-
         val leaseArray = JSONArray()
         normalized.forEach { item ->
             leaseArray.put(
@@ -356,9 +336,50 @@ class LanRepository(
                 verifyDelayMs = 1500L
             )
         )
-        if (writeRes is RouterResult.Ok) {
-            _staticLeases.value = writeRes.data
+        if (writeRes !is RouterResult.Ok) {
+            return writeRes
         }
+
+        if (syncIpMacBinding) {
+            val bindingArray = JSONArray()
+            normalized.forEach { item ->
+                bindingArray.put(
+                    JSONObject().apply {
+                        put("remark", "IP Reservation")
+                        put("ip", item.ip)
+                        put("enableRule", true)
+                        put("ippro", "IPV4")
+                        put("mac", item.mac)
+                        put("flag", "1")
+                    }
+                )
+            }
+            val bindRes = writer.write(
+                WriteSpec(
+                    cmd = 24,
+                    readCmd = 24,
+                    readExtra = mapOf("getfun" to true),
+                    buildPayload = { mapOf("success" to true, "datas" to bindingArray) },
+                    verify = { readBack ->
+                        parseStaticLeases(readBack).map { it.ip to it.mac }.toSet() == expectedSet
+                    },
+                    parseResult = { Unit },
+                    verifyRetries = 2,
+                    verifyDelayMs = 400L
+                )
+            )
+            if (bindRes !is RouterResult.Ok) {
+                @Suppress("UNCHECKED_CAST")
+                return bindRes as RouterResult<List<StaticDhcpLease>>
+            }
+            val applyRes = writer.applyFilter()
+            if (applyRes !is RouterResult.Ok) {
+                @Suppress("UNCHECKED_CAST")
+                return applyRes as RouterResult<List<StaticDhcpLease>>
+            }
+        }
+
+        _staticLeases.value = writeRes.data
         return writeRes
     }
 

@@ -7,6 +7,8 @@ import com.airtel.monitor.core.datastore.CredentialMigration
 import com.airtel.monitor.core.datastore.SpeedUnitPreference
 import com.airtel.monitor.core.datastore.ThemePreference
 import com.airtel.monitor.core.network.RouterSettings
+import com.airtel.monitor.data.model.RouterModel
+import com.airtel.monitor.data.model.RouterOperator
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -38,6 +40,21 @@ class PreferencesRepository private constructor(
         set(value) { store.pollIntervalSeconds = value }
 
     suspend fun ensureInitialized() = store.ensureInitialized()
+
+    suspend fun saveRouterLogin(
+        host: String,
+        user: String,
+        pass: String,
+        onboardingCompleted: Boolean,
+        model: RouterModel = RouterModel.UNKNOWN
+    ) = store.saveRouterLogin(host, user, pass, onboardingCompleted, model)
+
+    suspend fun setActiveProfile(id: String) = store.setActiveProfile(id)
+
+    suspend fun updateProfileDetection(id: String, operator: RouterOperator, model: RouterModel) =
+        store.updateProfileDetection(id, operator, model)
+
+    suspend fun deleteProfile(id: String) = store.deleteProfile(id)
 
     fun updateSettings(
         host: String? = null,

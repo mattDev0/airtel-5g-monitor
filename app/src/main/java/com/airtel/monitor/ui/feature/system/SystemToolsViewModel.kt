@@ -1,10 +1,5 @@
 package com.airtel.monitor.ui.feature.system
 
-import com.airtel.monitor.data.model.RouterFeatureFlags
-import com.airtel.monitor.data.model.RouterTimeConfig
-import com.airtel.monitor.data.model.WanLinkDetectConfig
-import kotlinx.coroutines.flow.flowOf
-
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -18,10 +13,11 @@ import com.airtel.monitor.core.network.RouterSession
 import com.airtel.monitor.core.network.errorMessage
 import com.airtel.monitor.core.util.SensitiveFormatters
 import com.airtel.monitor.data.model.AboutRouterInfo
+import com.airtel.monitor.data.model.DiagnosisMode
+import com.airtel.monitor.data.model.DiagnosisState
 import com.airtel.monitor.data.model.LogGrade
 import com.airtel.monitor.data.model.LogSettingsConfig
 import com.airtel.monitor.data.model.ScheduledRebootConfig
-import com.airtel.monitor.data.model.SelfCheckSnapshot
 import com.airtel.monitor.data.model.SpeedTestPhase
 import com.airtel.monitor.data.model.SpeedTestProgress
 import com.airtel.monitor.data.remote.SpeedTestRunner
@@ -30,20 +26,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class ActiveSystemSheet {
     SCHEDULED_REBOOT,
-    LOGS,
-    CHANGE_PASSWORD,
-    ROUTER_TIME,
-    WAN_LINK_DETECT
+    LOGS
 }
 
 data class SystemToolsUiState(
@@ -54,44 +49,34 @@ data class SystemToolsUiState(
     val maskSensitive: Boolean = true,
     val speedUnit: SpeedUnitPreference = SpeedUnitPreference.MBPS,
     val revealedFields: Set<String> = emptySet(),
-    val selfCheck: SelfCheckSnapshot? = null,
-    val selfCheckLoading: Boolean = false,
-    val selfCheckError: String? = null,
     val scheduledReboot: ScheduledRebootConfig? = null,
     val rebootScheduleSaving: Boolean = false,
     val logSettings: LogSettingsConfig? = null,
+    val logSettingsAccessDenied: Boolean = false,
     val sysLogLines: List<String> = emptyList(),
     val logsLoading: Boolean = false,
     val logsSaving: Boolean = false,
     val logsError: String? = null,
-    val passwordSaving: Boolean = false,
-    val passwordError: String? = null,
     val speedTest: SpeedTestProgress = SpeedTestProgress(),
-    val timeConfig: RouterTimeConfig? = null,
-    val wanDetectConfig: WanLinkDetectConfig? = null,
-    val featureFlags: RouterFeatureFlags = RouterFeatureFlags(),
-    val sheetBusy: Boolean = false,
-    val sheetError: String? = null,
+    val diagnosisState: DiagnosisState = DiagnosisState(),
+    val rebooting: Boolean = false,
     val activeSheet: ActiveSystemSheet? = null
 )
 
 class SystemToolsViewModel(
     private val systemRepository: SystemRepository,
     private val preferencesFlow: Flow<AppPreferencesSnapshot>,
-    private val updateSavedPassword: (String) -> Unit,
     private val routerSession: RouterSession,
     private val speedTestRunner: SpeedTestRunner,
-    private val featureFlagsFlow: Flow<RouterFeatureFlags> = flowOf(RouterFeatureFlags()),
-    private val ensureFlagsLoaded: suspend () -> RouterFeatureFlags = { RouterFeatureFlags() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onStatusMessage: (String) -> Unit,
-    private val onForcePollRefresh: () -> Unit
+    private val onStatusMessage: (String) -> Unit
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SystemToolsUiState(isLoading = true))
     val uiState: StateFlow<SystemToolsUiState> = _uiState.asStateFlow()
 
     private var speedTestJob: Job? = null
+    private var diagnosisJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -102,11 +87,6 @@ class SystemToolsViewModel(
                         speedUnit = prefs.speedUnit
                     )
                 }
-            }
-        }
-        viewModelScope.launch {
-            featureFlagsFlow.collect { flags ->
-                _uiState.update { it.copy(featureFlags = flags) }
             }
         }
         refreshAll()
@@ -123,7 +103,6 @@ class SystemToolsViewModel(
                     systemRepository.loadLogSettings()
                 )
             }
-            val flags = withContext(ioDispatcher) { ensureFlagsLoaded() }
             @Suppress("UNCHECKED_CAST")
             val typedAbout = aboutRes as RouterResult<AboutRouterInfo>
             @Suppress("UNCHECKED_CAST")
@@ -143,11 +122,11 @@ class SystemToolsViewModel(
                 state.copy(
                     isLoading = false,
                     errorMessage = primaryError,
-                    featureFlags = flags,
                     aboutInfo = (typedAbout as? RouterResult.Ok)?.data ?: state.aboutInfo,
                     routerTime = (typedTime as? RouterResult.Ok)?.data ?: state.routerTime,
                     scheduledReboot = (typedSchedule as? RouterResult.Ok)?.data ?: state.scheduledReboot,
-                    logSettings = (typedLogCfg as? RouterResult.Ok)?.data ?: state.logSettings
+                    logSettings = (typedLogCfg as? RouterResult.Ok)?.data ?: state.logSettings,
+                    logSettingsAccessDenied = typedLogCfg is RouterResult.LimitedAccess
                 )
             }
         }
@@ -165,35 +144,12 @@ class SystemToolsViewModel(
     }
 
     fun openSheet(sheet: ActiveSystemSheet) {
-        _uiState.update { it.copy(activeSheet = sheet, passwordError = null, logsError = null, sheetError = null) }
-        when (sheet) {
-            ActiveSystemSheet.LOGS -> loadSysLog()
-            ActiveSystemSheet.ROUTER_TIME -> loadRouterTimeConfig()
-            ActiveSystemSheet.WAN_LINK_DETECT -> loadWanLinkDetect()
-            else -> Unit
-        }
+        _uiState.update { it.copy(activeSheet = sheet, logsError = null) }
+        if (sheet == ActiveSystemSheet.LOGS) loadSysLog()
     }
 
     fun dismissSheet() {
-        _uiState.update { it.copy(activeSheet = null, passwordError = null, logsError = null, sheetError = null) }
-    }
-
-    fun runSelfCheck() {
-        if (_uiState.value.selfCheckLoading) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(selfCheckLoading = true, selfCheckError = null) }
-            val res = withContext(ioDispatcher) { systemRepository.runSelfCheck() }
-            when (res) {
-                is RouterResult.Ok -> {
-                    _uiState.update { it.copy(selfCheckLoading = false, selfCheck = res.data) }
-                    onStatusMessage("Self-check completed")
-                }
-                else -> {
-                    _uiState.update { it.copy(selfCheckLoading = false, selfCheckError = res.errorMessage()) }
-                    onStatusMessage(res.errorMessage())
-                }
-            }
-        }
+        _uiState.update { it.copy(activeSheet = null, logsError = null) }
     }
 
     fun saveScheduledReboot(
@@ -236,6 +192,7 @@ class SystemToolsViewModel(
                 state.copy(
                     logsLoading = false,
                     logSettings = (cfgRes as? RouterResult.Ok)?.data ?: state.logSettings,
+                    logSettingsAccessDenied = cfgRes is RouterResult.LimitedAccess,
                     sysLogLines = (logRes as? RouterResult.Ok)?.data ?: state.sysLogLines,
                     logsError = if (logRes is RouterResult.Ok) null else logRes.errorMessage()
                 )
@@ -294,158 +251,129 @@ class SystemToolsViewModel(
         }
     }
 
-    fun changeAdminPassword(
-        oldPassword: String,
-        newPassword: String,
-        confirmPassword: String
-    ) {
-        val localError = SensitiveFormatters.validateRouterPassword(oldPassword, newPassword, confirmPassword)
-        if (localError != null) {
-            _uiState.update { it.copy(passwordError = localError) }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(passwordSaving = true, passwordError = null) }
-            val res = withContext(ioDispatcher) {
-                systemRepository.changeAdminPassword(oldPassword, newPassword, confirmPassword)
-            }
-            when (res) {
-                is RouterResult.Ok -> {
-                    updateSavedPassword(newPassword)
-                    routerSession.resetSession()
-                    onForcePollRefresh()
-                    _uiState.update { it.copy(passwordSaving = false, activeSheet = null) }
-                    onStatusMessage("Router admin password updated")
-                }
-                else -> {
-                    _uiState.update { it.copy(passwordSaving = false, passwordError = res.errorMessage()) }
-                }
-            }
-        }
-    }
-
     fun rebootRouter() {
+        if (_uiState.value.rebooting) return
         viewModelScope.launch {
+            _uiState.update { it.copy(rebooting = true) }
             val res = withContext(ioDispatcher) { systemRepository.reboot() }
             when (res) {
                 is RouterResult.Ok -> {
                     routerSession.resetSession()
-                    onStatusMessage("Router reboot initiated")
+                    _uiState.update { it.copy(rebooting = false) }
+                    onStatusMessage("Reboot command sent. Router will be back in 1–2 minutes.")
                 }
-                else -> onStatusMessage(res.errorMessage())
-            }
-        }
-    }
-
-    fun loadRouterTimeConfig() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val res = withContext(ioDispatcher) { systemRepository.loadRouterTimeConfig() }
-            when (res) {
-                is RouterResult.Ok -> _uiState.update {
-                    it.copy(sheetBusy = false, timeConfig = res.data, routerTime = res.data.systemTime.ifBlank { it.routerTime })
-                }
-                else -> _uiState.update { it.copy(sheetBusy = false, sheetError = res.errorMessage()) }
-            }
-        }
-    }
-
-    fun saveRouterTimeConfig(config: RouterTimeConfig, manualDateTime: String) {
-        if (_uiState.value.sheetBusy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val res = withContext(ioDispatcher) {
-                systemRepository.saveRouterTimeConfig(config, manualDateTime)
-            }
-            when (res) {
-                is RouterResult.Ok -> {
-                    _uiState.update {
-                        it.copy(
-                            sheetBusy = false,
-                            timeConfig = res.data,
-                            routerTime = res.data.systemTime.ifBlank { it.routerTime },
-                            activeSheet = null
-                        )
-                    }
-                    onStatusMessage("Time and NTP settings saved")
-                }
-                else -> _uiState.update { it.copy(sheetBusy = false, sheetError = res.errorMessage()) }
-            }
-        }
-    }
-
-    fun syncClientTime(clientTime: String) {
-        if (_uiState.value.sheetBusy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val res = withContext(ioDispatcher) { systemRepository.syncClientTime(clientTime) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    val refreshed = withContext(ioDispatcher) { systemRepository.loadRouterTimeConfig() }
-                    _uiState.update { state ->
-                        val nextCfg = (refreshed as? RouterResult.Ok)?.data ?: state.timeConfig
-                        state.copy(
-                            sheetBusy = false,
-                            timeConfig = nextCfg,
-                            routerTime = nextCfg?.systemTime?.ifBlank { clientTime } ?: clientTime
-                        )
-                    }
-                    onStatusMessage("Router clock synced to phone")
-                }
-                else -> _uiState.update { it.copy(sheetBusy = false, sheetError = res.errorMessage()) }
-            }
-        }
-    }
-
-    fun loadWanLinkDetect() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val flags = ensureFlagsLoaded()
-            val res = withContext(ioDispatcher) { systemRepository.loadWanLinkDetect() }
-            when (res) {
-                is RouterResult.Ok -> _uiState.update {
-                    it.copy(sheetBusy = false, wanDetectConfig = res.data, featureFlags = flags)
-                }
-                else -> _uiState.update { it.copy(sheetBusy = false, sheetError = res.errorMessage(), featureFlags = flags) }
-            }
-        }
-    }
-
-    fun saveWanLinkDetect(config: WanLinkDetectConfig) {
-        if (_uiState.value.sheetBusy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val rescanAllowed = _uiState.value.featureFlags.wanDetectRescanAvailable
-            val res = withContext(ioDispatcher) { systemRepository.saveWanLinkDetect(config, rescanAllowed) }
-            when (res) {
-                is RouterResult.Ok -> {
-                    _uiState.update {
-                        it.copy(sheetBusy = false, wanDetectConfig = res.data, activeSheet = null)
-                    }
-                    onStatusMessage("WAN link detection settings saved")
-                }
-                else -> _uiState.update { it.copy(sheetBusy = false, sheetError = res.errorMessage()) }
-            }
-        }
-    }
-
-    fun factoryReset() {
-        if (_uiState.value.sheetBusy) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(sheetBusy = true, sheetError = null) }
-            val res = withContext(ioDispatcher) { systemRepository.factoryReset() }
-            when (res) {
-                is RouterResult.Ok -> {
+                is RouterResult.Unreachable -> {
                     routerSession.resetSession()
-                    _uiState.update { it.copy(sheetBusy = false) }
-                    onStatusMessage("Factory reset initiated — router is restarting")
+                    _uiState.update { it.copy(rebooting = false) }
+                    onStatusMessage("Reboot sent (connection dropped as expected).")
                 }
                 else -> {
-                    _uiState.update { it.copy(sheetBusy = false) }
-                    onStatusMessage(res.errorMessage())
+                    _uiState.update { it.copy(rebooting = false) }
+                    onStatusMessage(res.errorMessage().ifEmpty { "Reboot command rejected by router." })
                 }
             }
         }
+    }
+
+    fun setDiagnosisMode(mode: DiagnosisMode) {
+        if (_uiState.value.diagnosisState.isRunning) return
+        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(mode = mode, error = null)) }
+    }
+
+    fun setDiagnosisTarget(target: String) {
+        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(target = target, error = null)) }
+    }
+
+    fun setDiagnosisPingTimes(times: Int) {
+        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(pingTimes = times)) }
+    }
+
+    fun startDiagnosis() {
+        if (diagnosisJob?.isActive == true) return
+        val current = _uiState.value.diagnosisState
+        val target = current.target.trim()
+        if (target.isEmpty()) {
+            _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(error = "Target address cannot be blank")) }
+            return
+        }
+
+        diagnosisJob = viewModelScope.launch(ioDispatcher) {
+            _uiState.update {
+                it.copy(
+                    diagnosisState = it.diagnosisState.copy(
+                        isRunning = true,
+                        output = "Starting ${current.mode.name.lowercase()} to $target...\n",
+                        error = null
+                    )
+                )
+            }
+
+            if (current.mode == DiagnosisMode.PING) {
+                val startRes = systemRepository.startPing(target, current.pingTimes)
+                if (startRes !is RouterResult.Ok) {
+                    failDiagnosis(startRes.errorMessage().ifEmpty { "Failed to start ping" })
+                    return@launch
+                }
+                var lastOutput = ""
+                var pollCount = 0
+                while (isActive && _uiState.value.diagnosisState.isRunning && pollCount < 60) {
+                    delay(1000)
+                    pollCount++
+                    val out = systemRepository.getPingOutput()
+                    if (out.isNotEmpty() && out != lastOutput) {
+                        lastOutput = out
+                        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(output = out)) }
+                    }
+                    if (out.contains("statistic") || out.contains("Network is unreachable") || out.contains("100% packet loss")) {
+                        break
+                    }
+                }
+                systemRepository.stopPing()
+            } else {
+                val startRes = systemRepository.startTrace(target)
+                if (startRes !is RouterResult.Ok) {
+                    failDiagnosis(startRes.errorMessage().ifEmpty { "Failed to start traceroute" })
+                    return@launch
+                }
+                var lastOutput = ""
+                var pollCount = 0
+                while (isActive && _uiState.value.diagnosisState.isRunning && pollCount < 90) {
+                    delay(1500)
+                    pollCount++
+                    val out = systemRepository.getTraceOutput()
+                    if (out.isNotEmpty() && out != lastOutput) {
+                        lastOutput = out
+                        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(output = out)) }
+                    }
+                    if (!systemRepository.isTraceRunning()) break
+                }
+                systemRepository.stopTrace()
+            }
+            _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(isRunning = false)) }
+        }
+    }
+
+    private fun failDiagnosis(message: String) {
+        _uiState.update {
+            it.copy(diagnosisState = it.diagnosisState.copy(isRunning = false, error = message))
+        }
+    }
+
+    fun stopDiagnosis() {
+        val wasRunning = _uiState.value.diagnosisState.isRunning
+        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(isRunning = false)) }
+        diagnosisJob?.cancel()
+        diagnosisJob = null
+        if (wasRunning) {
+            viewModelScope.launch(ioDispatcher) {
+                systemRepository.stopPing()
+                systemRepository.stopTrace()
+            }
+        }
+    }
+
+    fun clearDiagnosisOutput() {
+        _uiState.update { it.copy(diagnosisState = it.diagnosisState.copy(output = "", error = null)) }
     }
 
     fun startSpeedTest() {
@@ -529,27 +457,18 @@ class SystemToolsViewModel(
 
     override fun onCleared() {
         speedTestJob?.cancel()
+        diagnosisJob?.cancel()
     }
 
     companion object {
-        fun factory(
-            container: AppContainer,
-            onForcePollRefresh: () -> Unit = {}
-        ): ViewModelProvider.Factory = viewModelFactory {
+        fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SystemToolsViewModel(
                     systemRepository = container.systemRepository,
                     preferencesFlow = container.preferencesRepository.preferencesFlow,
-                    updateSavedPassword = { newPass -> container.preferencesRepository.updateSettings(pass = newPass) },
                     routerSession = container.routerSession,
                     speedTestRunner = container.speedTestRunner,
-                    featureFlagsFlow = container.featureFlagRepository.flags,
-                    ensureFlagsLoaded = {
-                        (container.featureFlagRepository.ensureLoaded() as? RouterResult.Ok)?.data
-                            ?: container.featureFlagRepository.flags.value
-                    },
-                    onStatusMessage = container::emitStatusMessage,
-                    onForcePollRefresh = onForcePollRefresh
+                    onStatusMessage = container::emitStatusMessage
                 )
             }
         }

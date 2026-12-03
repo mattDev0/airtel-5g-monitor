@@ -39,7 +39,6 @@
             android:label="@string/widget_compact_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.airtel.monitor.action.REFRESH_WIDGET" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -52,11 +51,18 @@
             android:label="@string/widget_expanded_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.airtel.monitor.action.REFRESH_WIDGET" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/router_widget_expanded_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.RouterWidgetRefreshReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.airtel.monitor.action.REFRESH_WIDGET" />
+            </intent-filter>
         </receiver>
     </application>
 

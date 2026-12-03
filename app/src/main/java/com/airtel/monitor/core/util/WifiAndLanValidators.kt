@@ -63,28 +63,29 @@ object WifiAndLanValidators {
         val maskNum = ipv4ToLong(netMask)
         val beginNum = ipv4ToLong(ipBegin)
         val endNum = ipv4ToLong(ipEnd)
+        val hostMask = maskNum.inv() and 0xFFFFFFFFL
+        val networkAddr = lanNum and maskNum
+        val broadcastAddr = networkAddr or hostMask
+
+        if (hostMask > 1L) {
+            if (lanNum == networkAddr || lanNum == broadcastAddr) {
+                return "Router LAN IP cannot be the subnet network or broadcast address"
+            }
+            if (beginNum == networkAddr || beginNum == broadcastAddr) {
+                return "DHCP start IP cannot be the subnet network or broadcast address"
+            }
+            if (endNum == networkAddr || endNum == broadcastAddr) {
+                return "DHCP end IP cannot be the subnet network or broadcast address"
+            }
+        }
 
         if (beginNum > endNum) return "DHCP start IP must be <= end IP"
-        if ((beginNum and maskNum) != (lanNum and maskNum) || (endNum and maskNum) != (lanNum and maskNum)) {
+        if ((beginNum and maskNum) != networkAddr || (endNum and maskNum) != networkAddr) {
             return "DHCP range must be in the same subnet as $lanIp"
         }
         if (lanNum in beginNum..endNum) {
             return "DHCP pool cannot include the router IP ($lanIp)"
         }
-        return null
-    }
-
-    fun validatePin(pin: String): String? {
-        if (pin.isEmpty()) return "PIN cannot be blank"
-        if (!pin.all { it in '0'..'9' }) return "PIN must contain digits only"
-        if (pin.length !in 4..8) return "PIN must be 4–8 digits"
-        return null
-    }
-
-    fun validatePuk(puk: String): String? {
-        if (puk.isEmpty()) return "PUK cannot be blank"
-        if (!puk.all { it in '0'..'9' }) return "PUK must contain digits only"
-        if (puk.length != 8) return "PUK must be exactly 8 digits"
         return null
     }
 

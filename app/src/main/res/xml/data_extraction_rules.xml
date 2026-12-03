@@ -5,15 +5,11 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="datastore/airtel_monitor_datastore.preferences_pb" />
+        <exclude domain="sharedpref" path="airtel_monitor_prefs.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="datastore/airtel_monitor_datastore.preferences_pb" />
+        <exclude domain="sharedpref" path="airtel_monitor_prefs.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -25,8 +25,6 @@ import com.airtel.monitor.R
 import com.airtel.monitor.core.datastore.SpeedUnitPreference
 import com.airtel.monitor.core.util.NetworkFormatters
 import com.airtel.monitor.data.model.BandwidthPoint
-import com.airtel.monitor.data.model.CellularMetrics
-import com.airtel.monitor.data.model.HardwareMetrics
 import com.airtel.monitor.data.model.WanMetrics
 import com.airtel.monitor.ui.designsystem.Sparkline
 import com.airtel.monitor.ui.theme.AirtelTheme
@@ -268,21 +266,3 @@ private fun SpeedMetricColumn(
         }
     }
 }
-
-/**
- * Backward compatibility wrapper for HeroMetricsGrid.
- */
-@Composable
-fun HeroMetricsGrid(
-    wan: WanMetrics,
-    cellular: CellularMetrics,
-    hardware: HardwareMetrics,
-    deviceCount: Int,
-    modifier: Modifier = Modifier
-) {
-    MinimalWanSpeedCard(
-        wan = wan,
-        modifier = modifier
-    )
-}
-

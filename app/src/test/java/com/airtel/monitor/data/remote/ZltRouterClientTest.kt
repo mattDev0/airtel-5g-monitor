@@ -27,6 +27,7 @@ class ZltRouterClientTest {
             on(232) { JSONObject().put("success", true).put("token", "CHALLENGE") }
             on(100) { JSONObject().put("success", true).put("sessionId", "SESSION") }
             on(233) { JSONObject().put("success", true).put("token", "T${++tokenCounter}") }
+            on(417) { JSONObject().put("success", true).put("wifiStatus", "1") }
         }
 
         /** Handler for a cmd; a method-specific handler ("3:POST") wins over a cmd-wide one. */

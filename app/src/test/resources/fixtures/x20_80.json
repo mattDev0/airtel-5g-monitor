@@ -1,0 +1,18 @@
+{
+  "success": true,
+  "cmd": 80,
+  "aeraId": "NG0131",
+  "account_level": "3",
+  "web_page_hide": "30333c00000c00000c000000fc0c0000000000000570004150405004400000000000000",
+  "fw_switch": "1",
+  "parentControlSwitch": "1",
+  "lock_plmn_flag": "0",
+  "smsSw": "1",
+  "network_mode": "1",
+  "user_web_theme": "main.mtn.css",
+  "REAL_DEVICE_5G": "ZLT X20",
+  "idu_dev_type": "ZLT X20",
+  "board_type": "ZLT X20",
+  "real_device": "ZLT X20",
+  "PLMN": "62130"
+}

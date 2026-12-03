@@ -1,10 +1,7 @@
 package com.airtel.monitor.ui.components
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -14,17 +11,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airtel.monitor.core.util.NetworkFormatters
 import com.airtel.monitor.data.model.DeviceItem
-import com.airtel.monitor.ui.theme.AirtelTheme
 import java.util.Locale
 
 @Composable
 fun RenameDeviceDialog(
     device: DeviceItem,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit
+    onSave: (String) -> Unit,
+    maskSensitive: Boolean = true
 ) {
     var aliasText by remember { mutableStateOf(device.alias) }
+    val macDisplay = if (maskSensitive) NetworkFormatters.maskMac(device.mac) else device.mac
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -37,7 +36,7 @@ fun RenameDeviceDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${device.ip} • ${device.mac}",
+                    text = "${device.ip} • $macDisplay",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = FontFamily.Monospace,
@@ -69,58 +68,6 @@ fun RenameDeviceDialog(
                 shapes = ButtonDefaults.shapes()
             ) {
                 Text("Save", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-        shape = RoundedCornerShape(24.dp)
-    )
-}
-
-@Composable
-fun RebootConfirmDialog(
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    val semantic = AirtelTheme.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = semantic.error,
-                modifier = Modifier.size(28.dp)
-            )
-        },
-        title = {
-            Text(
-                text = "Reboot Router?",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        },
-        text = {
-            Text(
-                text = "This restarts the ZLT X17M 5G router. Internet connectivity will drop for 1–2 minutes.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                shapes = ButtonDefaults.shapes(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = semantic.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Reboot", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -219,6 +166,7 @@ fun SettingsDialog(
                     )
                     Slider(
                         state = intervalSlider,
+                        onValueChange = { intervalSlider.value = it },
                         colors = SliderDefaults.colors(
                             thumbColor = MaterialTheme.colorScheme.primary,
                             activeTrackColor = MaterialTheme.colorScheme.primary,

@@ -384,13 +384,13 @@ fun NetworkDiagnosisCard(
                                     clipboard.setPrimaryClip(clip)
                                     Toast.makeText(context, "Output copied to clipboard", Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ContentCopy,
                                     contentDescription = "Copy output",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }

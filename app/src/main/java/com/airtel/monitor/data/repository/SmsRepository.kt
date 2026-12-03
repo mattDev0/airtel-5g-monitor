@@ -34,6 +34,12 @@ class SmsRepository(
     private val _settings = MutableStateFlow<SmsSettingsConfig?>(null)
     val settings: StateFlow<SmsSettingsConfig?> = _settings.asStateFlow()
 
+    fun reset() {
+        _inboxPage.value = null
+        _outboxPage.value = null
+        _settings.value = null
+    }
+
     fun loadMessages(folder: SmsFolder, page: Int = 1): RouterResult<SmsPage> {
         val safePage = page.coerceAtLeast(1)
         val res = session.execute(
@@ -200,6 +206,7 @@ class SmsRepository(
 
         val expectedSmsSw = if (smsEnabled) "1" else "0"
         val cleanSmsc = smscNumber.trim()
+        var sentSmsc = false
         val res = writer.write(
             WriteSpec(
                 cmd = 16,
@@ -218,13 +225,16 @@ class SmsRepository(
                         put("smsSw", expectedSmsSw)
                         put("maxSize", maxSize.toString())
                         if (cur.optString("smscSw") == "1") {
+                            sentSmsc = true
                             put("dmCsca", cleanSmsc)
                         }
                     }
                 },
                 verify = { readBack ->
-                    readBack.optString("smsSw") == expectedSmsSw &&
+                    val basicsOk = readBack.optString("smsSw") == expectedSmsSw &&
                         readBack.optString("maxSize").toIntOrNull() == maxSize
+                    val smscOk = !sentSmsc || readBack.optString("dmCsca", "").trim() == cleanSmsc
+                    basicsOk && smscOk
                 },
                 parseResult = ::parseSmsSettings,
                 writeTimeoutSeconds = 8L,
@@ -265,10 +275,11 @@ class SmsRepository(
         return when (res) {
             is RouterResult.Ok -> {
                 val json = res.data
-                val msg = json.optString("message", "")
-                val explicitFailure = json.has("success") && !json.optBoolean("success", false) &&
-                    msg != "0" && msg != "success"
-                if (explicitFailure) {
+                val msg = json.optString("message", "").trim()
+                val badMessage = msg.isNotEmpty() && msg != "0" && !msg.equals("success", ignoreCase = true)
+                val explicitFalseSuccess = json.has("success") && !json.optBoolean("success", false) &&
+                    msg != "0" && !msg.equals("success", ignoreCase = true)
+                if (badMessage || explicitFalseSuccess) {
                     RouterResult.BadResponse(msg.ifEmpty { "Router rejected cmd $cmd" }, json.toString())
                 } else {
                     res

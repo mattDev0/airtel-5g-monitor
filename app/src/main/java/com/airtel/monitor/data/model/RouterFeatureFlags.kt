@@ -19,7 +19,9 @@ data class RouterFeatureFlags(
     val smsEnabled: Boolean = true,
     val iadReady: Boolean = true,
     val wifiSsidForbid: List<String> = emptyList(),
-    val wifiPwdForbid: List<String> = emptyList()
+    val wifiPwdForbid: List<String> = emptyList(),
+    val model: RouterModel = RouterModel.UNKNOWN,
+    val operator: RouterOperator = RouterOperator.UNKNOWN
 ) {
     /** Standard `Page.pageHideCheck(index)` from `js/main.js:1534`. */
     fun pageHideCheck(index: Int): Boolean {
@@ -56,32 +58,9 @@ data class RouterFeatureFlags(
 
     val ussdAvailable: Boolean get() = pageHideCheck(131)
     val networkSetAvailable: Boolean get() = pageHideCheck2(84)
-    val apnAvailable: Boolean get() = pageHideCheck2(366)
     val trafficLimitAvailable: Boolean get() = pageHideCheck2(94)
-
     val wifiPowerCmd411Available: Boolean get() = aeraId == "NG0131"
-    val guestWifi24gAvailable: Boolean get() = pageHideCheck(19)
-    val guestWifi5gAvailable: Boolean get() = pageHideCheck(23)
-    val wpsAvailable: Boolean get() = pageHideCheck2(211)
-    val wifiScheduleAvailable: Boolean get() = pageHideCheck(255)
-
-    val parentalControlAvailable: Boolean get() = pageHideCheck(153)
-    val parentSpeedVisible: Boolean get() = pageHideCheck2(238)
-    val parentUrlVisible: Boolean get() = pageHideCheck2(239)
-    val parentTimeVisible: Boolean get() = pageHideCheck2(240)
-
-    val dmzAvailable: Boolean get() = pageHideCheck2(61) && !ipPassthrough && networkMode != "7"
-    val portForwardAvailable: Boolean get() = pageHideCheck2(171) && !ipPassthrough && networkMode != "7"
-    val firewallRuleAvailable: Boolean get() = pageHideCheck2(62)
-    val urlFilterAvailable: Boolean get() = pageHideCheck2(63)
-    val ipMacBindingAvailable: Boolean get() = pageHideCheck2(64)
-    val ddosAvailable: Boolean get() = pageHideCheck2(67)
-    val upnpAvailable: Boolean get() = pageHideCheck(39)
-    val trustedIpAvailable: Boolean get() = pageHideCheck2(118) && !ipPassthrough && networkMode != "7"
     val dhcpIpMacBindingSync: Boolean get() = pageHideCheck2(11)
-
-    val wanDetectRescanAvailable: Boolean
-        get() = pageHideCheck(186) && networkMode in setOf("1", "5", "7", "9")
 
     companion object {
         private val DEFAULT_PAGE_FLAGS = listOf('0', '0')
@@ -129,7 +108,17 @@ data class RouterFeatureFlags(
                 smsEnabled = json.optString("smsSw", "1").trim() == "1",
                 iadReady = json.optString("iad_ready_status", "1").trim() != "0",
                 wifiSsidForbid = ssidForbid,
-                wifiPwdForbid = pwdForbid
+                wifiPwdForbid = pwdForbid,
+                model = RouterModel.fromDeviceName(
+                    listOf("real_device", "REAL_DEVICE_5G", "idu_dev_type", "board_type")
+                        .map { json.optString(it, "").trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                ),
+                operator = RouterOperator.fromCmd80(
+                    plmn = json.optString("PLMN", "").trim(),
+                    webTheme = json.optString("user_web_theme", "").trim(),
+                    webLogoPath = json.optString("web_logo_path", "").trim()
+                )
             )
         }
     }

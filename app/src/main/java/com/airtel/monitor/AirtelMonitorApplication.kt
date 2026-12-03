@@ -19,6 +19,7 @@ class AirtelMonitorApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         RouterNotificationHelper.ensureChannels(this)
+        container.routerProfiles.startWatching(this)
         appScope.launch {
             container.preferencesRepository.ensureInitialized()
             val prefs = container.preferencesRepository.preferencesFlow.value

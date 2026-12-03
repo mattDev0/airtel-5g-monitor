@@ -7,15 +7,17 @@ plugins {
 android {
     namespace 'com.airtel.monitor'
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 1
+        }
     }
 
     defaultConfig {
         applicationId "dev.mattdev0.airtelmonitor"
         minSdk 24
         targetSdk 37
-        versionCode 12
-        versionName "3.0.1"
+        versionCode 15
+        versionName "3.3.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

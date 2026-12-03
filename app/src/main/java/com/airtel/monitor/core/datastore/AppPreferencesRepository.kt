@@ -3,9 +3,11 @@ package com.airtel.monitor.core.datastore
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -13,6 +15,12 @@ import com.airtel.monitor.core.crypto.AesGcmCipher
 import com.airtel.monitor.core.crypto.AndroidKeystoreSecretProvider
 import com.airtel.monitor.core.crypto.SecretCipher
 import com.airtel.monitor.core.network.RouterSettings
+import com.airtel.monitor.data.model.RouterModel
+import com.airtel.monitor.data.model.RouterOperator
+import com.airtel.monitor.data.model.RouterProfile
+import com.airtel.monitor.data.model.RouterProfiles
+import androidx.datastore.preferences.core.MutablePreferences
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,12 +28,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "airtel_monitor_datastore")
+private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "airtel_monitor_datastore",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
 enum class SpeedUnitPreference { MBPS, MBS }
@@ -46,8 +58,13 @@ data class AppPreferencesSnapshot(
     val notifyNewSms: Boolean = true,
     val notifyNewDevice: Boolean = false,
     val notifyUnreachable: Boolean = true,
-    val ussdShortcuts: List<String> = emptyList()
-)
+    val ussdShortcuts: List<String> = emptyList(),
+    val profiles: List<RouterProfile> = emptyList(),
+    val activeProfileId: String = RouterProfiles.LEGACY_ID
+) {
+    val activeProfile: RouterProfile?
+        get() = profiles.firstOrNull { it.id == activeProfileId }
+}
 
 /**
  * Encrypted DataStore-backed repository for router credentials and app preferences.
@@ -65,6 +82,7 @@ class AppPreferencesRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initMutex = Mutex()
+    private val writeMutex = Mutex()
     @Volatile
     private var initialized = false
 
@@ -106,43 +124,47 @@ class AppPreferencesRepository(
                         .remove(LEGACY_HOST)
                         .remove(LEGACY_USERNAME)
                         .remove(LEGACY_POLL_INTERVAL)
-                        .commit()
+                        .apply()
                 }
             }
 
-            CredentialMigration.migrateIfNeeded(
-                alreadyMigrated = alreadyMigrated,
-                legacySource = legacySource,
-                cipher = cipher
-            ) { migrated ->
-                dataStore.edit { prefs ->
-                    if (migrated != null) {
-                        prefs[KEY_ROUTER_HOST] = migrated.routerHost
-                        prefs[KEY_USERNAME] = migrated.username
-                        prefs[KEY_ENCRYPTED_PASSWORD] = migrated.encryptedPassword
-                        prefs[KEY_HAS_SAVED_PASSWORD] = true
-                        prefs[KEY_POLL_INTERVAL] = migrated.pollIntervalSeconds
-                        if (prefs[KEY_ONBOARDING_COMPLETED] == null) {
-                            prefs[KEY_ONBOARDING_COMPLETED] = true
+            runCatching {
+                CredentialMigration.migrateIfNeeded(
+                    alreadyMigrated = alreadyMigrated,
+                    legacySource = legacySource,
+                    cipher = cipher
+                ) { migrated ->
+                    dataStore.edit { prefs ->
+                        if (migrated != null) {
+                            prefs[KEY_ROUTER_HOST] = migrated.routerHost
+                            prefs[KEY_USERNAME] = migrated.username
+                            prefs[KEY_ENCRYPTED_PASSWORD] = migrated.encryptedPassword
+                            prefs[KEY_HAS_SAVED_PASSWORD] = true
+                            prefs[KEY_POLL_INTERVAL] = migrated.pollIntervalSeconds
+                            if (prefs[KEY_ONBOARDING_COMPLETED] == null) {
+                                prefs[KEY_ONBOARDING_COMPLETED] = true
+                            }
                         }
+                        prefs[KEY_MIGRATED] = true
                     }
-                    prefs[KEY_MIGRATED] = true
                 }
             }
 
             // Upgrading v3 users who already migrated credentials before KEY_ONBOARDING_COMPLETED existed
             // should not be forced back through the first-run wizard.
-            val postMigrate = dataStore.data.first()
+            val postMigrate = runCatching { dataStore.data.first() }.getOrElse { emptyPreferences() }
             if (postMigrate[KEY_MIGRATED] == true &&
                 postMigrate[KEY_ONBOARDING_COMPLETED] == null &&
                 postMigrate[KEY_HAS_SAVED_PASSWORD] == true
             ) {
-                dataStore.edit { prefs ->
-                    prefs[KEY_ONBOARDING_COMPLETED] = true
+                runCatching {
+                    dataStore.edit { prefs ->
+                        prefs[KEY_ONBOARDING_COMPLETED] = true
+                    }
                 }
             }
 
-            val updated = dataStore.data.first()
+            val updated = runCatching { dataStore.data.first() }.getOrElse { emptyPreferences() }
             _preferences.value = decodeSnapshot(updated)
             initialized = true
         }
@@ -157,9 +179,18 @@ class AppPreferencesRepository(
     private fun decodeSnapshot(prefs: Preferences): AppPreferencesSnapshot {
         val host = prefs[KEY_ROUTER_HOST]?.trim().orEmpty().ifEmpty { CredentialMigration.DEFAULT_HOST }
         val user = prefs[KEY_USERNAME]?.trim().orEmpty().ifEmpty { CredentialMigration.DEFAULT_USERNAME }
-        val password = if (prefs[KEY_HAS_SAVED_PASSWORD] == true) {
+        var savedPassword = prefs[KEY_HAS_SAVED_PASSWORD] == true
+        var onboarded = prefs[KEY_ONBOARDING_COMPLETED] ?: false
+        val password = if (savedPassword) {
             val enc = prefs[KEY_ENCRYPTED_PASSWORD].orEmpty()
-            runCatching { cipher.decrypt(enc) }.getOrDefault(CredentialMigration.DEFAULT_PASSWORD)
+            val decrypted = runCatching { cipher.decrypt(enc) }.getOrNull()
+            if (decrypted == null) {
+                savedPassword = false
+                onboarded = false
+                ""
+            } else {
+                decrypted
+            }
         } else {
             CredentialMigration.DEFAULT_PASSWORD
         }
@@ -169,8 +200,6 @@ class AppPreferencesRepository(
         val unit = prefs[KEY_SPEED_UNIT]?.let { runCatching { SpeedUnitPreference.valueOf(it) }.getOrNull() }
             ?: SpeedUnitPreference.MBPS
         val mask = prefs[KEY_MASK_SENSITIVE] ?: true
-        val savedPassword = prefs[KEY_HAS_SAVED_PASSWORD] == true
-        val onboarded = prefs[KEY_ONBOARDING_COMPLETED] ?: false
         val bgMonitor = prefs[KEY_BG_MONITOR_ENABLED] ?: false
         val notifyQuota = prefs[KEY_NOTIFY_QUOTA] ?: true
         val notifySms = prefs[KEY_NOTIFY_SMS] ?: true
@@ -178,6 +207,7 @@ class AppPreferencesRepository(
         val notifyUnreachable = prefs[KEY_NOTIFY_UNREACHABLE] ?: true
         val shortcutsRaw = prefs[KEY_USSD_SHORTCUTS].orEmpty()
         val shortcuts = shortcutsRaw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val (profiles, activeId) = profilesFrom(prefs)
 
         return AppPreferencesSnapshot(
             isLoaded = true,
@@ -195,8 +225,143 @@ class AppPreferencesRepository(
             notifyNewSms = notifySms,
             notifyNewDevice = notifyDevice,
             notifyUnreachable = notifyUnreachable,
-            ussdShortcuts = shortcuts
+            ussdShortcuts = shortcuts,
+            profiles = profiles,
+            activeProfileId = activeId
         )
+    }
+
+    /**
+     * Profile list plus active id. Before profiles existed there was one router in the flat
+     * host/user/password keys; that becomes the [RouterProfiles.LEGACY_ID] profile. The flat keys stay
+     * the active profile's copy, so they always win for the active entry.
+     */
+    private fun profilesFrom(prefs: Preferences): Pair<List<RouterProfile>, String> {
+        val mirrorHost = prefs[KEY_ROUTER_HOST]?.trim().orEmpty().ifEmpty { CredentialMigration.DEFAULT_HOST }
+        val mirrorUser = prefs[KEY_USERNAME]?.trim().orEmpty().ifEmpty { CredentialMigration.DEFAULT_USERNAME }
+        val mirrorEnc = prefs[KEY_ENCRYPTED_PASSWORD].orEmpty()
+        val mirrorHasPass = prefs[KEY_HAS_SAVED_PASSWORD] == true
+        val stored = RouterProfiles.decode(prefs[KEY_PROFILES])
+        val list = stored.ifEmpty {
+            listOf(
+                RouterProfile(
+                    id = RouterProfiles.LEGACY_ID,
+                    operator = if (mirrorHost == CredentialMigration.DEFAULT_HOST) RouterOperator.AIRTEL else RouterOperator.UNKNOWN,
+                    host = mirrorHost,
+                    username = mirrorUser,
+                    encryptedPassword = mirrorEnc,
+                    hasPassword = mirrorHasPass
+                )
+            )
+        }
+        val activeId = prefs[KEY_ACTIVE_PROFILE]?.takeIf { id -> list.any { it.id == id } } ?: list.first().id
+        val synced = list.map { p ->
+            if (p.id != activeId) p
+            else p.copy(host = mirrorHost, username = mirrorUser, encryptedPassword = mirrorEnc, hasPassword = mirrorHasPass)
+        }
+        return synced to activeId
+    }
+
+    /** Copies [profile]'s login into the flat keys and makes it active. */
+    private fun MutablePreferences.activate(profile: RouterProfile, profiles: List<RouterProfile>) {
+        this[KEY_ROUTER_HOST] = profile.host
+        this[KEY_USERNAME] = profile.username
+        if (profile.hasPassword && profile.encryptedPassword.isNotEmpty()) {
+            this[KEY_ENCRYPTED_PASSWORD] = profile.encryptedPassword
+            this[KEY_HAS_SAVED_PASSWORD] = true
+        } else {
+            remove(KEY_ENCRYPTED_PASSWORD)
+            this[KEY_HAS_SAVED_PASSWORD] = false
+        }
+        this[KEY_ACTIVE_PROFILE] = profile.id
+        this[KEY_PROFILES] = RouterProfiles.encode(profiles)
+    }
+
+    private suspend fun editProfiles(block: MutablePreferences.() -> Unit): AppPreferencesSnapshot {
+        writeMutex.withLock {
+            ensureInitialized()
+            val edited = dataStore.edit { prefs ->
+                prefs.block()
+                prefs[KEY_MIGRATED] = true
+            }
+            val snapshot = decodeSnapshot(edited)
+            _preferences.value = snapshot
+            return snapshot
+        }
+    }
+
+    /**
+     * Saves a login from onboarding: updates the profile with the same host (or the unused first one),
+     * otherwise adds a new router. The saved profile becomes active. Returns the new snapshot.
+     */
+    suspend fun saveRouterLogin(
+        host: String,
+        user: String,
+        pass: String,
+        onboardingCompleted: Boolean,
+        model: RouterModel = RouterModel.UNKNOWN
+    ): AppPreferencesSnapshot {
+        val cleanHost = host.trim().ifEmpty { CredentialMigration.DEFAULT_HOST }
+        val cleanUser = user.trim().ifEmpty { CredentialMigration.DEFAULT_USERNAME }
+        val enc = cipher.encrypt(pass)
+        return editProfiles {
+            val (profiles, activeId) = profilesFrom(this)
+            val activeIsSetUp = this[KEY_HAS_SAVED_PASSWORD] == true && this[KEY_ONBOARDING_COMPLETED] == true
+            val (updated, targetId) = RouterProfiles.upsertLogin(
+                profiles = profiles,
+                activeId = activeId,
+                activeIsSetUp = activeIsSetUp,
+                host = cleanHost,
+                username = cleanUser,
+                encryptedPassword = enc,
+                newId = { UUID.randomUUID().toString().take(8) },
+                model = model
+            )
+            activate(updated.first { it.id == targetId }, updated)
+            this[KEY_ONBOARDING_COMPLETED] = onboardingCompleted
+        }
+    }
+
+    /** Makes [id] the active router. No-op (returns null) if it is unknown or already active. */
+    suspend fun setActiveProfile(id: String): AppPreferencesSnapshot? {
+        val current = _preferences.value
+        if (current.activeProfileId == id || current.profiles.none { it.id == id }) return null
+        return editProfiles {
+            val (profiles, _) = profilesFrom(this)
+            val target = profiles.firstOrNull { it.id == id } ?: return@editProfiles
+            activate(target, profiles)
+        }
+    }
+
+    /** Stores what `cmd 80` reported for a profile. Only writes when something changed. */
+    suspend fun updateProfileDetection(id: String, operator: RouterOperator, model: RouterModel) {
+        val existing = _preferences.value.profiles.firstOrNull { it.id == id } ?: return
+        val nextOperator = if (operator == RouterOperator.UNKNOWN) existing.operator else operator
+        // A known model is never relabelled as another: two routers can share an IP, and a reading taken
+        // while the phone was briefly on the other one must not corrupt this profile.
+        val nextModel = if (model == RouterModel.UNKNOWN || existing.model != RouterModel.UNKNOWN) existing.model else model
+        if (nextOperator == existing.operator && nextModel == existing.model) return
+        editProfiles {
+            val (profiles, _) = profilesFrom(this)
+            val updated = profiles.map { if (it.id == id) it.copy(operator = nextOperator, model = nextModel) else it }
+            this[KEY_PROFILES] = RouterProfiles.encode(updated)
+        }
+    }
+
+    /** Removes a router. The last remaining router can't be removed; removing the active one activates another. */
+    suspend fun deleteProfile(id: String): AppPreferencesSnapshot? {
+        val current = _preferences.value
+        if (current.profiles.size <= 1 || current.profiles.none { it.id == id }) return null
+        return editProfiles {
+            val (profiles, activeId) = profilesFrom(this)
+            val remaining = profiles.filterNot { it.id == id }
+            if (remaining.isEmpty()) return@editProfiles
+            if (activeId == id) {
+                activate(remaining.first(), remaining)
+            } else {
+                this[KEY_PROFILES] = RouterProfiles.encode(remaining)
+            }
+        }
     }
 
     override var routerHost: String
@@ -253,54 +418,65 @@ class AppPreferencesRepository(
         notifyUnreachable: Boolean? = null,
         ussdShortcuts: List<String>? = null
     ) {
-        val current = _preferences.value
-        val next = current.copy(
-            routerHost = host?.trim()?.ifEmpty { CredentialMigration.DEFAULT_HOST } ?: current.routerHost,
-            username = user?.trim()?.ifEmpty { CredentialMigration.DEFAULT_USERNAME } ?: current.username,
-            password = pass ?: current.password,
-            pollIntervalSeconds = interval?.coerceIn(0.5f, 10.0f) ?: current.pollIntervalSeconds,
-            themeMode = themeMode ?: current.themeMode,
-            speedUnit = speedUnit ?: current.speedUnit,
-            maskSensitive = maskSensitive ?: current.maskSensitive,
-            hasSavedPassword = current.hasSavedPassword || pass != null,
-            onboardingCompleted = onboardingCompleted ?: current.onboardingCompleted,
-            backgroundMonitorEnabled = backgroundMonitorEnabled ?: current.backgroundMonitorEnabled,
-            notifyQuotaWarning = notifyQuotaWarning ?: current.notifyQuotaWarning,
-            notifyNewSms = notifyNewSms ?: current.notifyNewSms,
-            notifyNewDevice = notifyNewDevice ?: current.notifyNewDevice,
-            notifyUnreachable = notifyUnreachable ?: current.notifyUnreachable,
-            ussdShortcuts = ussdShortcuts ?: current.ussdShortcuts
-        )
-        _preferences.value = next
+        val cleanHost = host?.trim()?.ifEmpty { CredentialMigration.DEFAULT_HOST }
+        val cleanUser = user?.trim()?.ifEmpty { CredentialMigration.DEFAULT_USERNAME }
+        val cleanInterval = interval?.coerceIn(0.5f, 10.0f)
+        val cleanShortcuts = ussdShortcuts
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+
+        _preferences.update { current ->
+            current.copy(
+                routerHost = cleanHost ?: current.routerHost,
+                username = cleanUser ?: current.username,
+                password = pass ?: current.password,
+                pollIntervalSeconds = cleanInterval ?: current.pollIntervalSeconds,
+                themeMode = themeMode ?: current.themeMode,
+                speedUnit = speedUnit ?: current.speedUnit,
+                maskSensitive = maskSensitive ?: current.maskSensitive,
+                hasSavedPassword = current.hasSavedPassword || pass != null,
+                onboardingCompleted = onboardingCompleted ?: current.onboardingCompleted,
+                backgroundMonitorEnabled = backgroundMonitorEnabled ?: current.backgroundMonitorEnabled,
+                notifyQuotaWarning = notifyQuotaWarning ?: current.notifyQuotaWarning,
+                notifyNewSms = notifyNewSms ?: current.notifyNewSms,
+                notifyNewDevice = notifyNewDevice ?: current.notifyNewDevice,
+                notifyUnreachable = notifyUnreachable ?: current.notifyUnreachable,
+                ussdShortcuts = cleanShortcuts ?: current.ussdShortcuts
+            )
+        }
 
         scope.launch {
-            ensureInitialized()
-            val enc = if (pass != null) cipher.encrypt(pass) else null
-            dataStore.edit { prefs ->
-                if (host != null) prefs[KEY_ROUTER_HOST] = next.routerHost
-                if (user != null) prefs[KEY_USERNAME] = next.username
-                if (enc != null) {
-                    prefs[KEY_ENCRYPTED_PASSWORD] = enc
-                    prefs[KEY_HAS_SAVED_PASSWORD] = true
+            writeMutex.withLock {
+                ensureInitialized()
+                val enc = if (pass != null) runCatching { cipher.encrypt(pass) }.getOrNull() else null
+                val edited = runCatching {
+                    dataStore.edit { prefs ->
+                        if (cleanHost != null) prefs[KEY_ROUTER_HOST] = cleanHost
+                        if (cleanUser != null) prefs[KEY_USERNAME] = cleanUser
+                        if (enc != null) {
+                            prefs[KEY_ENCRYPTED_PASSWORD] = enc
+                            prefs[KEY_HAS_SAVED_PASSWORD] = true
+                        }
+                        if (cleanInterval != null) prefs[KEY_POLL_INTERVAL] = cleanInterval
+                        if (themeMode != null) prefs[KEY_THEME_MODE] = themeMode.name
+                        if (speedUnit != null) prefs[KEY_SPEED_UNIT] = speedUnit.name
+                        if (maskSensitive != null) prefs[KEY_MASK_SENSITIVE] = maskSensitive
+                        if (onboardingCompleted != null) prefs[KEY_ONBOARDING_COMPLETED] = onboardingCompleted
+                        if (backgroundMonitorEnabled != null) prefs[KEY_BG_MONITOR_ENABLED] = backgroundMonitorEnabled
+                        if (notifyQuotaWarning != null) prefs[KEY_NOTIFY_QUOTA] = notifyQuotaWarning
+                        if (notifyNewSms != null) prefs[KEY_NOTIFY_SMS] = notifyNewSms
+                        if (notifyNewDevice != null) prefs[KEY_NOTIFY_DEVICE] = notifyNewDevice
+                        if (notifyUnreachable != null) prefs[KEY_NOTIFY_UNREACHABLE] = notifyUnreachable
+                        if (cleanShortcuts != null) {
+                            prefs[KEY_USSD_SHORTCUTS] = cleanShortcuts.joinToString("\n")
+                        }
+                        prefs[KEY_MIGRATED] = true
+                    }
+                }.getOrNull()
+                if (edited != null) {
+                    _preferences.value = decodeSnapshot(edited)
                 }
-                if (interval != null) prefs[KEY_POLL_INTERVAL] = next.pollIntervalSeconds
-                if (themeMode != null) prefs[KEY_THEME_MODE] = next.themeMode.name
-                if (speedUnit != null) prefs[KEY_SPEED_UNIT] = next.speedUnit.name
-                if (maskSensitive != null) prefs[KEY_MASK_SENSITIVE] = next.maskSensitive
-                if (onboardingCompleted != null) prefs[KEY_ONBOARDING_COMPLETED] = next.onboardingCompleted
-                if (backgroundMonitorEnabled != null) prefs[KEY_BG_MONITOR_ENABLED] = next.backgroundMonitorEnabled
-                if (notifyQuotaWarning != null) prefs[KEY_NOTIFY_QUOTA] = next.notifyQuotaWarning
-                if (notifyNewSms != null) prefs[KEY_NOTIFY_SMS] = next.notifyNewSms
-                if (notifyNewDevice != null) prefs[KEY_NOTIFY_DEVICE] = next.notifyNewDevice
-                if (notifyUnreachable != null) prefs[KEY_NOTIFY_UNREACHABLE] = next.notifyUnreachable
-                if (ussdShortcuts != null) {
-                    prefs[KEY_USSD_SHORTCUTS] = next.ussdShortcuts
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .distinct()
-                        .joinToString("\n")
-                }
-                prefs[KEY_MIGRATED] = true
             }
         }
     }
@@ -328,5 +504,7 @@ class AppPreferencesRepository(
         private val KEY_NOTIFY_UNREACHABLE = booleanPreferencesKey("notify_unreachable")
         private val KEY_USSD_SHORTCUTS = stringPreferencesKey("ussd_shortcuts")
         private val KEY_MIGRATED = booleanPreferencesKey("migrated_from_legacy_prefs")
+        private val KEY_PROFILES = stringPreferencesKey("router_profiles")
+        private val KEY_ACTIVE_PROFILE = stringPreferencesKey("active_router_profile")
     }
 }

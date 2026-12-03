@@ -220,7 +220,7 @@ class MessagesAndUsageTest {
         val list = store.history.value
         assertEquals(2, list.size)
         assertEquals(450.0, list[0].dailyMb, 0.01)
-        assertEquals(120.0, list[1].dailyMb, 0.01)
+        assertEquals(370.0, list[1].dailyMb, 0.01)
 
         store.clearHistory()
         assertTrue(store.history.value.isEmpty())

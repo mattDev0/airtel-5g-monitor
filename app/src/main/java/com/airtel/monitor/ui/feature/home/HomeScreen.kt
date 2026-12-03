@@ -155,7 +155,7 @@ fun HomeScreen(
                 SettingSwitchRow(
                     title = stringResource(R.string.toggle_mobile_data),
                     checked = mobileOn,
-                    enabled = !uiState.networkActionBusy,
+                    enabled = state.cellLock.mobileDataOn != null && !uiState.networkActionBusy,
                     leadingIcon = Icons.Rounded.CellTower,
                     onCheckedChange = { wantOn ->
                         if (wantOn) {
@@ -174,7 +174,7 @@ fun HomeScreen(
                     title = wifi24Label,
                     subtitle = uiState.wifiRadios?.ssid24g?.takeIf { it.isNotBlank() },
                     checked = wifi24On,
-                    enabled = !uiState.networkActionBusy,
+                    enabled = uiState.wifiRadios != null && !uiState.networkActionBusy,
                     leadingIcon = Icons.Rounded.Wifi,
                     onCheckedChange = { wantOn ->
                         if (wantOn) {
@@ -193,7 +193,7 @@ fun HomeScreen(
                     title = wifi5Label,
                     subtitle = uiState.wifiRadios?.ssid5g?.takeIf { it.isNotBlank() },
                     checked = wifi5On,
-                    enabled = !uiState.networkActionBusy,
+                    enabled = uiState.wifiRadios != null && !uiState.networkActionBusy,
                     leadingIcon = Icons.Rounded.Wifi,
                     onCheckedChange = { wantOn ->
                         if (wantOn) {
@@ -211,7 +211,7 @@ fun HomeScreen(
                 SettingSwitchRow(
                     title = stringResource(R.string.toggle_flight_mode),
                     checked = flightOn,
-                    enabled = !uiState.networkActionBusy,
+                    enabled = state.cellLock.flightModeOn != null && !uiState.networkActionBusy,
                     leadingIcon = Icons.Rounded.AirplanemodeActive,
                     onCheckedChange = { wantOn ->
                         if (!wantOn) {
@@ -238,7 +238,7 @@ fun HomeScreen(
                     ) {
                         StatTile(
                             label = stringResource(R.string.tile_devices_online),
-                            value = state.devices.size.toString(),
+                            value = uiState.onlineDeviceCount.toString(),
                             onClick = onOpenDevices,
                             modifier = Modifier.weight(1f)
                         )
@@ -299,6 +299,7 @@ fun HomeScreen(
             isLoading = uiState.lockLoading,
             isSaving = uiState.lockSaving,
             message = uiState.lockMessage,
+            canRetry = !uiState.lockAccessDenied,
             onDismiss = viewModel::dismissLockEditor,
             onReload = viewModel::loadLocks,
             onSaveBands = viewModel::saveBandLock,

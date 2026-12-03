@@ -1,9 +1,15 @@
-# Airtel 5G Router Monitor
+# Airtel & MTN 5G Router Monitor
 
-Monitor and manage an **Airtel 5G router** (ODU: ZLT X17M · IDU: ZLT W304VA PRO) at `192.168.1.1` from your phone.
+Monitor and manage ZLT 5G home routers over your local LAN without opening the router's web UI:
+- **Airtel 5G ODU/IDU** — ZLT X17M + ZLT W304VA PRO (`192.168.1.1`)
+- **MTN 5G Router** — ZLT X20 (`192.168.0.1`)
+- **MTN 5G ODU/IDU** — ZLT X17U + ZLT W154R PLUS (`192.168.0.1`, `admin` login; band/cell locks and MAC filter are restricted by firmware)
+
 It talks to the router's internal CGI (`/cgi-bin/http.cgi`) with the challenge-token SHA-256 login, and covers what
-you'd otherwise open the router's web page for: live speed and signal, connected devices, Wi-Fi, SMS, data usage,
-security and system settings, band and cell lock, and reboot.
+you'd otherwise open the router's web page for day to day: live speed and signal, band and cell lock (where the
+login permits), connected devices, Wi-Fi, SMS and USSD, data usage, diagnostics and reboot. Android 3.3 keeps one
+profile per router and switches automatically by Wi-Fi gateway and unauthenticated model probe (`cmd 80`/`113`),
+including between two routers that share `192.168.0.1`.
 
 Ships in four forms. The desktop and Termux versions share one Python core
 (standard library only, no pip dependencies); the phone apps are native rewrites (v3).
@@ -17,17 +23,18 @@ Ships in four forms. The desktop and Termux versions share one Python core
 
 ## Screenshots
 
-Android 3.0, live against the router. Wi-Fi and device names are blurred.
+Android 3.0, live against the router. Wi-Fi and device names are blurred. (3.1 removed the Security screen.)
 
 | Home | Signal | Devices |
 |---|---|---|
 | <img src="docs/screenshots/android-home.png" alt="Home: connection, live speed and monthly usage" width="250"> | <img src="docs/screenshots/android-signal.png" alt="Signal: serving carriers and 4G/5G signal quality" width="250"> | <img src="docs/screenshots/android-devices.png" alt="Devices: connected clients with band and vendor" width="250"> |
 
-| Settings | Data usage | Security |
-|---|---|---|
-| <img src="docs/screenshots/android-settings.png" alt="Settings: Wi-Fi radios and credentials" width="250"> | <img src="docs/screenshots/android-usage.png" alt="Data usage: monthly and current traffic" width="250"> | <img src="docs/screenshots/android-security.png" alt="Security: firewall level and ALG switches" width="250"> |
+| Settings | Data usage |
+|---|---|
+| <img src="docs/screenshots/android-settings.png" alt="Settings: Wi-Fi radios and credentials" width="250"> | <img src="docs/screenshots/android-usage.png" alt="Data usage: monthly and current traffic" width="250"> |
 
-The iOS app has the same four tabs and features. The iOS screenshots below are from 2.6 and will be updated:
+The iOS app has the same four tabs but still carries the 3.0 feature set until it is trimmed to match Android 3.1.
+The iOS screenshots below are from 2.6 and will be updated:
 
 <img src="docs/screenshots/ios-dashboard.png" alt="iOS dashboard (2.6)" width="250"> <img src="docs/screenshots/ios-wifi-dns.png" alt="iOS Wi-Fi radios and LAN DNS (2.6)" width="250">
 
@@ -53,29 +60,39 @@ python tools/build_mobile.py
 This rewrites `mobile/airtel_monitor.py` (binds `0.0.0.0`). The Android and iOS
 apps don't use it; they reimplement the client natively.
 
-## What works and what doesn't (this firmware)
-Both phone apps (3.0) have four tabs: **Home, Signal, Devices and Settings**.
-- ✅ **Home:** live WAN download/upload (`cmd 18` counters, Mbps or MB/s), connection and cell summary, monthly data usage,
-  and quick controls (mobile data, Wi-Fi radios).
+## What works and what doesn't (these firmwares)
+Android 3.3 has four tabs: **Home, Signal, Devices and Settings**. It keeps what you use day to day, supports multiple
+saved routers with automatic Wi-Fi switching (Airtel X17M, MTN X20, MTN X17U), and leaves set-once or no-effect
+settings to the router's web page (see below). iOS still has the 3.0 feature set.
+- ✅ **Multi-router profiles (Android 3.2+):** saves separate logins and daily usage/alert history per router, probes
+  `cmd 80`/`113` without sending credentials to distinguish models sharing `192.168.0.1`, and guards against login
+  lockouts when a different router model answers at a saved IP.
+- ✅ **Home:** live WAN download/upload (`cmd 18` counters on X17M/X17U; `cmd 205` flow window on X20; Mbps or MB/s),
+  connection and cell summary, monthly data usage, and quick controls (mobile data, Wi-Fi radios, flight mode).
 - ✅ **Signal:** full 4G/5G RF telemetry with history, LTE + NR carrier aggregation, neighbour cells, antenna alignment
-  (audio + visual), network mode, and **band lock and cell lock** (`cmd 161`/`160`).
-- ✅ **Devices:** clients with OUI vendor, band, signal and link rate, aliases, a detail sheet, static DHCP leases,
-  MAC filter / block, and parental controls.
-- ✅ **Wi-Fi:** 2.4 / 5 GHz radios, names and passwords, QR sharing, schedule, guest Wi-Fi, WPS, TX power and advanced radio settings.
-- ✅ **Mobile & SIM:** APN, network mode, SIM PIN / PUK, SMS inbox / outbox (read, compose, reply, forward, delete, settings) and USSD.
+  (audio + visual), network re-search, and **band lock and cell lock** (`cmd 161`/`160`, available on `root` logins
+  such as Airtel X17M and MTN X20; MTN X17U's `admin` login returns `LIMITED_ACCESS`).
+- ✅ **Devices:** clients with OUI vendor, band, signal and link rate, aliases, and a detail sheet to reserve an IP or block
+  the device (MAC filter block hidden where firmware returns `LIMITED_ACCESS`).
+- ✅ **Settings:** saved routers list, Wi-Fi names and passwords, QR sharing, advanced radio and TX power (respecting
+  W154R PLUS Wi-Fi 6 codes and 80 MHz cap on X17U); network mode, roaming and carrier aggregation; LAN / DHCP / DNS;
+  connection, theme, units and background alerts.
+- ✅ **SMS & USSD:** inbox / outbox (read, compose, reply, forward, delete, settings) and USSD codes for balance checks.
 - ✅ **Data usage:** monthly and current traffic as the router's web page shows them, quota and billing cycle, calibrate and clear
-  the router counter, plus a local daily history. (This firmware swaps `dl_mon_flow` / `ul_mon_flow`; the apps correct it.)
-- ✅ **LAN / DHCP / DNS**, **Security** (firewall level, ALG, DDoS, UPnP, DMZ, port forwarding, IP / URL filters) and
-  **System** (about, logs, self-check, router password, scheduled reboot, speed test, reboot, factory reset).
+  the router counter, plus a local daily history. (X17M swaps `dl_mon_flow` / `ul_mon_flow`; X20/X17U do not — handled per model.)
+- ✅ **System:** about, speed test, ping and traceroute run by the router, scheduled reboot, logs and reboot.
 - ✅ **Safety:** every change reads the current settings first, posts the web UI's own payload, and reads back to verify.
-  Disruptive changes ask for confirmation; factory reset needs typed confirmation.
+  Disruptive changes ask for confirmation.
+- ➖ **Removed in 3.1 (use the router's web page):** firewall, ALG, DMZ, port forwarding, UPnP and IP / URL filters (they do
+  nothing behind carrier NAT), guest Wi-Fi, Wi-Fi schedule, WPS, APN, SIM PIN, parental controls, the MAC filter
+  editor, static lease editor, router time / NTP, WAN auto-recovery, self-check, router password change and factory reset.
 - ✅ **Android extras:** onboarding with gateway auto-detection, a WorkManager background monitor with deduplicated alerts
   (quota, SMS, new device, reachability), and 2×2 / 4×2 home-screen widgets.
 - ❌ **Per-device throughput:** not exposed by the firmware (no per-client counters).
-- ❌ **QoS speed limiter:** not available on this firmware.
+- ❌ **QoS speed limiter:** not available on these firmwares.
 
 ## Android
-Native Kotlin + Jetpack Compose (`Material 3 Expressive`, light/dark theme tokens, adaptive phone/tablet nav, predictive back), targets **Android 17 (SDK 37)**, min Android 7.0 (`minSdk 24`).
+Native Kotlin + Jetpack Compose (Material 3 Expressive on stable `material3` 1.5, light/dark theme tokens, adaptive phone/tablet nav, predictive back), targets **Android 17 (SDK 37)**, min Android 7.0 (`minSdk 24`).
 Encrypted DataStore (`AndroidKeystore` AES-GCM) stores router credentials locally. Verify builds with `sh ./gradlew testDebugUnitTest lintDebug assembleDebug`.
 Build steps: **`docs/ANDROID_BUILD.md`**. Architecture and the Android 16+ `ACCESS_LOCAL_NETWORK` permission: **`docs/ANDROID_NOTES.md`**. V3 rebuild log: **`docs/V3_PROGRESS.md`**. Router protocol notes: **`docs/ROUTER_API.md`**.
 
@@ -84,11 +101,11 @@ Native SwiftUI, iOS 16+, with Liquid Glass on iOS 26 and feature parity with And
 payload tests for every settings change). Built unsigned by GitHub Actions (no Mac needed); install steps in **`docs/IOS_BUILD.md`**.
 
 ## Note
-Uses the router's default LAN credentials (`root`/`admin`), changeable in the app
-settings. Intended for use on your own network only.
+Uses your router's LAN login (`root`/`admin` on Airtel X17M & MTN X20, `admin`/`admin` on MTN X17U), changeable in the
+app settings. Intended for use on your own network only.
 
 This is an independent hobby project. It is not affiliated with or endorsed by
-Airtel or ZLT; product names are used only to say which hardware it works with.
+Airtel, MTN, or ZLT; product names are used only to say which hardware it works with.
 
 ## License
 [MIT](LICENSE)

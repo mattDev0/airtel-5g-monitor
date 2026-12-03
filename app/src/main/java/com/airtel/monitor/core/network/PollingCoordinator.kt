@@ -3,6 +3,7 @@ package com.airtel.monitor.core.network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class PollingMode {
     /** Standard dashboard polling (cmd 18/401/205 + device list + 20s slow cache). */
@@ -34,6 +39,8 @@ class PollingCoordinator(
     attachProcessLifecycle: Boolean = true
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val stateLock = Any()
+    private val tickMutex = Mutex()
     private var loopJob: Job? = null
 
     private val _isPaused = MutableStateFlow(false)
@@ -45,7 +52,9 @@ class PollingCoordinator(
     private val _mode = MutableStateFlow(PollingMode.NORMAL)
     val mode: StateFlow<PollingMode> = _mode.asStateFlow()
 
-    private var forceSlowNext = true
+    private val forceSlowNext = AtomicBoolean(true)
+    private val nextAlignmentToken = AtomicLong(1L)
+    private val activeAlignmentTokens = mutableSetOf<Long>()
 
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
@@ -67,45 +76,77 @@ class PollingCoordinator(
     }
 
     fun onForegroundChanged(inForeground: Boolean) {
-        if (_isAppInForeground.value == inForeground) return
-        _isAppInForeground.value = inForeground
-        syncLoop()
+        synchronized(stateLock) {
+            if (_isAppInForeground.value == inForeground) return
+            _isAppInForeground.value = inForeground
+            syncLoopLocked()
+        }
     }
 
     fun setPaused(paused: Boolean) {
-        if (_isPaused.value == paused) return
-        _isPaused.value = paused
-        syncLoop()
+        synchronized(stateLock) {
+            if (_isPaused.value == paused) return
+            _isPaused.value = paused
+            syncLoopLocked()
+        }
     }
 
-    fun togglePause(): Boolean {
+    fun togglePause(): Boolean = synchronized(stateLock) {
         val next = !_isPaused.value
-        setPaused(next)
-        return next
+        _isPaused.value = next
+        syncLoopLocked()
+        next
     }
 
     fun setMode(newMode: PollingMode) {
-        if (_mode.value == newMode) return
-        _mode.value = newMode
-        restartLoop()
+        synchronized(stateLock) {
+            if (newMode == PollingMode.NORMAL) {
+                activeAlignmentTokens.clear()
+            }
+            if (_mode.value == newMode) return
+            _mode.value = newMode
+            restartLoopLocked()
+        }
+    }
+
+    fun acquireAlignmentMode(): Long = synchronized(stateLock) {
+        val token = nextAlignmentToken.getAndIncrement()
+        activeAlignmentTokens.add(token)
+        if (_mode.value != PollingMode.ALIGNMENT) {
+            _mode.value = PollingMode.ALIGNMENT
+            restartLoopLocked()
+        }
+        token
+    }
+
+    fun releaseAlignmentMode(token: Long) {
+        synchronized(stateLock) {
+            activeAlignmentTokens.remove(token)
+            if (activeAlignmentTokens.isEmpty() && _mode.value != PollingMode.NORMAL) {
+                _mode.value = PollingMode.NORMAL
+                restartLoopLocked()
+            }
+        }
     }
 
     fun onIntervalChanged() {
-        restartLoop()
+        synchronized(stateLock) {
+            restartLoopLocked()
+        }
     }
 
     fun triggerImmediateRefresh(includeSlow: Boolean = true) {
-        if (includeSlow) forceSlowNext = true
+        if (includeSlow) forceSlowNext.set(true)
         scope.launch {
             runOneTick()
         }
     }
 
-    private fun syncLoop() {
+    private fun syncLoopLocked() {
         val shouldRun = _isAppInForeground.value && !_isPaused.value
         if (shouldRun) {
             if (loopJob?.isActive != true) {
-                startLoop()
+                startLoopLocked()
             }
         } else {
             loopJob?.cancel()
@@ -113,13 +154,13 @@ class PollingCoordinator(
         }
     }
 
-    private fun restartLoop() {
+    private fun restartLoopLocked() {
         loopJob?.cancel()
         loopJob = null
-        syncLoop()
+        syncLoopLocked()
     }
 
-    private fun startLoop() {
+    private fun startLoopLocked() {
         loopJob = scope.launch {
             while (isActive && _isAppInForeground.value && !_isPaused.value) {
                 runOneTick()
@@ -133,18 +174,28 @@ class PollingCoordinator(
     }
 
     private suspend fun runOneTick() {
-        when (_mode.value) {
-            PollingMode.ALIGNMENT -> onAlignmentTick()
-            PollingMode.NORMAL -> {
-                val forceSlow = forceSlowNext
-                forceSlowNext = false
-                onNormalTick(forceSlow)
+        tickMutex.withLock {
+            try {
+                when (_mode.value) {
+                    PollingMode.ALIGNMENT -> onAlignmentTick()
+                    PollingMode.NORMAL -> {
+                        val forceSlow = forceSlowNext.getAndSet(false)
+                        onNormalTick(forceSlow)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep polling alive if a single tick encounters an unexpected runtime error.
             }
         }
     }
 
     fun shutdown() {
-        loopJob?.cancel()
-        loopJob = null
+        synchronized(stateLock) {
+            loopJob?.cancel()
+            loopJob = null
+            activeAlignmentTokens.clear()
+        }
     }
 }

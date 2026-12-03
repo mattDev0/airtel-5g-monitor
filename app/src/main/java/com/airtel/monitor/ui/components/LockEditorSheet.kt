@@ -52,6 +52,8 @@ fun LockEditorSheet(
     message: String?,
     onDismiss: () -> Unit,
     onReload: () -> Unit,
+    /** False when the router refused this login access to locks, so retrying can't help. */
+    canRetry: Boolean = true,
     onSaveBands: (lock4g: Boolean, bands4g: Set<Int>, lock5g: Boolean, bands5g: Set<Int>) -> Unit,
     onSaveLte: (enabled: Boolean, cells: List<LteLockCell>) -> Unit,
     onSaveNr: (enabled: Boolean, cells: List<NrLockCell>) -> Unit,
@@ -99,22 +101,24 @@ fun LockEditorSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
-            ) {
-                ToggleButton(
-                    checked = tab == LockTab.CELLS,
-                    onCheckedChange = { tab = LockTab.CELLS },
-                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }
-                ) { Text("Cell Lock") }
-                ToggleButton(
-                    checked = tab == LockTab.BANDS,
-                    onCheckedChange = { tab = LockTab.BANDS },
-                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }
-                ) { Text("Band Lock") }
+            if (settings != null || canRetry) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+                ) {
+                    ToggleButton(
+                        checked = tab == LockTab.CELLS,
+                        onCheckedChange = { tab = LockTab.CELLS },
+                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                        modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }
+                    ) { Text("Cell Lock") }
+                    ToggleButton(
+                        checked = tab == LockTab.BANDS,
+                        onCheckedChange = { tab = LockTab.BANDS },
+                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                        modifier = Modifier.weight(1f).semantics { role = Role.RadioButton }
+                    ) { Text("Band Lock") }
+                }
             }
 
             message?.let {
@@ -134,6 +138,7 @@ fun LockEditorSheet(
 
             when {
                 settings == null && isLoading -> Text("Reading lock settings…", style = MaterialTheme.typography.bodyMedium)
+                settings == null && !canRetry -> Unit
                 settings == null -> TextButton(onClick = onReload) { Text("Couldn't read the router. Retry") }
                 tab == LockTab.CELLS -> CellLockTab(settings.cells, networkType, isSaving, onSaveLte, onSaveNr)
                 else -> BandLockTab(settings.bands, networkType, isSaving, onSaveBands)
@@ -379,7 +384,7 @@ private fun CellSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             IconButton(onClick = startEdit) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                             IconButton(onClick = {
-                                if (editing == i) closeForm()
+                                if (editing == i) closeForm() else if (editing != null && editing!! > i) editing = editing!! - 1
                                 onRemove(i)
                             }) { Icon(Icons.Default.Close, contentDescription = "Remove") }
                         }

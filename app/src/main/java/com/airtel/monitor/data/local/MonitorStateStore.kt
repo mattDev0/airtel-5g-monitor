@@ -19,8 +19,23 @@ class InMemoryMonitorStateStore(
     }
 }
 
-class SharedPreferencesMonitorStateStore(context: Context) : MonitorStateStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+/**
+ * Background-check state (known devices, seen SMS, quota alert, unreachable streak), kept per router so
+ * switching networks doesn't flag the other router's devices as new or count it as unreachable.
+ */
+class SharedPreferencesMonitorStateStore(
+    context: Context,
+    private val profileIdProvider: () -> String = { com.airtel.monitor.data.model.RouterProfiles.LEGACY_ID }
+) : MonitorStateStore {
+    private val appContext = context.applicationContext
+    private val prefs get() =
+        appContext.getSharedPreferences(profilePrefsName(PREFS_NAME, profileIdProvider()), Context.MODE_PRIVATE)
+
+    fun deleteProfileData(profileId: String) {
+        val name = profilePrefsName(PREFS_NAME, profileId)
+        appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit { clear() }
+        appContext.deleteSharedPreferences(name)
+    }
 
     override fun read(): MonitorState = MonitorState(
         lastQuotaAlertCycleKey = prefs.getString(KEY_QUOTA_CYCLE, "").orEmpty(),

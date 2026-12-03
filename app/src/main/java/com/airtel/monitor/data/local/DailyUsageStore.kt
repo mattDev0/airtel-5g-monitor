@@ -17,7 +17,17 @@ interface DailyUsageStore {
     val history: StateFlow<List<DailyUsageEntry>>
     fun recordSample(timestampMs: Long, summary: MonthlyUsageSummary)
     fun clearHistory()
+
+    /** Points the store at another router's history (see [profilePrefsName]). */
+    fun switchProfile(profileId: String) {}
+
+    /** Deletes a removed router's history. */
+    fun deleteProfileData(profileId: String) {}
 }
+
+/** SharedPreferences file for a router: the migrated first router keeps the original file name. */
+fun profilePrefsName(base: String, profileId: String): String =
+    if (profileId == com.airtel.monitor.data.model.RouterProfiles.LEGACY_ID) base else "${base}__$profileId"
 
 /**
  * Persists daily cellular usage deltas derived locally from cumulative `cmd 337`/`cmd 205` totals
@@ -32,7 +42,7 @@ class InMemoryDailyUsageStore(
     @Synchronized
     override fun recordSample(timestampMs: Long, summary: MonthlyUsageSummary) {
         val totalMb = summary.usedMb ?: return
-        if (totalMb < 0.0) return
+        if (!totalMb.isFinite() || totalMb < 0.0) return
         val dateIso = formatDateIso(timestampMs)
         _history.value = mergeSample(_history.value, dateIso, totalMb, maxDays)
     }
@@ -64,6 +74,7 @@ class InMemoryDailyUsageStore(
             val updated = if (existing == null) {
                 val base = when {
                     previousDayEnd != null && previousDayEnd <= totalMb -> previousDayEnd
+                    previousDayEnd != null -> 0.0
                     else -> totalMb
                 }
                 DailyUsageEntry(
@@ -73,21 +84,18 @@ class InMemoryDailyUsageStore(
                     baselineMb = base,
                     sampleCount = 1
                 )
-            } else if (totalMb < existing.baselineMb) {
-                // Billing cycle reset during the current day: treat new counter as starting from zero.
-                DailyUsageEntry(
-                    dateIso = dateIso,
-                    dailyMb = totalMb.coerceAtLeast(0.0),
-                    endTotalMb = totalMb,
-                    baselineMb = 0.0,
-                    sampleCount = existing.sampleCount + 1
-                )
             } else {
+                val delta = if (totalMb >= existing.endTotalMb) {
+                    totalMb - existing.endTotalMb
+                } else {
+                    // Counter reset mid-day (billing rollover or manual clear): accumulate new traffic on top.
+                    totalMb
+                }
                 DailyUsageEntry(
                     dateIso = dateIso,
-                    dailyMb = (totalMb - existing.baselineMb).coerceAtLeast(0.0),
+                    dailyMb = (existing.dailyMb + delta).coerceAtLeast(0.0),
                     endTotalMb = totalMb,
-                    baselineMb = existing.baselineMb,
+                    baselineMb = if (totalMb < existing.endTotalMb) 0.0 else existing.baselineMb,
                     sampleCount = existing.sampleCount + 1
                 )
             }
@@ -101,14 +109,18 @@ class SharedPreferencesDailyUsageStore(
     context: Context,
     private val maxDays: Int = 31
 ) : DailyUsageStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    @Volatile
+    private var prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    @Volatile
+    private var profileId = com.airtel.monitor.data.model.RouterProfiles.LEGACY_ID
     private val _history = MutableStateFlow(loadEntries())
     override val history: StateFlow<List<DailyUsageEntry>> = _history.asStateFlow()
 
     @Synchronized
     override fun recordSample(timestampMs: Long, summary: MonthlyUsageSummary) {
         val totalMb = summary.usedMb ?: return
-        if (totalMb < 0.0) return
+        if (!totalMb.isFinite() || totalMb < 0.0) return
         val dateIso = InMemoryDailyUsageStore.formatDateIso(timestampMs)
         val next = InMemoryDailyUsageStore.mergeSample(_history.value, dateIso, totalMb, maxDays)
         _history.value = next
@@ -119,6 +131,22 @@ class SharedPreferencesDailyUsageStore(
     override fun clearHistory() {
         _history.value = emptyList()
         prefs.edit { remove(KEY_ENTRIES) }
+    }
+
+    @Synchronized
+    override fun switchProfile(profileId: String) {
+        if (profileId == this.profileId) return
+        this.profileId = profileId
+        prefs = appContext.getSharedPreferences(profilePrefsName(PREFS_NAME, profileId), Context.MODE_PRIVATE)
+        _history.value = loadEntries()
+    }
+
+    @Synchronized
+    override fun deleteProfileData(profileId: String) {
+        if (profileId == this.profileId) return
+        val name = profilePrefsName(PREFS_NAME, profileId)
+        appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit { clear() }
+        appContext.deleteSharedPreferences(name)
     }
 
     private fun loadEntries(): List<DailyUsageEntry> {
@@ -147,6 +175,9 @@ class SharedPreferencesDailyUsageStore(
     private fun saveEntries(entries: List<DailyUsageEntry>) {
         val arr = JSONArray()
         for (entry in entries) {
+            if (!entry.dailyMb.isFinite() || !entry.endTotalMb.isFinite() || !entry.baselineMb.isFinite()) {
+                continue
+            }
             arr.put(
                 JSONObject()
                     .put("dateIso", entry.dateIso)

@@ -1,6 +1,7 @@
 package com.airtel.monitor
 
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,7 +36,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Request local-network permission up front on Android 16+ (SDK 36/37)
-        if (ContextCompat.checkSelfPermission(this, localNetPermission) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 36 &&
+            savedInstanceState == null &&
+            ContextCompat.checkSelfPermission(this, localNetPermission) != PackageManager.PERMISSION_GRANTED
+        ) {
             try {
                 permissionLauncher.launch(localNetPermission)
             } catch (_: Exception) {

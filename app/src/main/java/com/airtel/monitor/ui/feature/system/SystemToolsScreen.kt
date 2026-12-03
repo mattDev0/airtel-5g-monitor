@@ -2,11 +2,6 @@
 
 package com.airtel.monitor.ui.feature.system
 
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.NetworkCheck
-import androidx.compose.material.icons.rounded.Schedule
-import com.airtel.monitor.ui.designsystem.SettingRow
-
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,10 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
@@ -35,7 +27,6 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,7 +34,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,6 +53,7 @@ import com.airtel.monitor.core.util.SensitiveFormatters
 import com.airtel.monitor.data.model.ScheduledRebootConfig
 import com.airtel.monitor.data.model.SpeedTestPhase
 import com.airtel.monitor.data.model.SpeedTestProgress
+import com.airtel.monitor.ui.components.NetworkDiagnosisCard
 import com.airtel.monitor.ui.designsystem.ConfirmSheet
 import com.airtel.monitor.ui.designsystem.ConfirmTier
 import com.airtel.monitor.ui.designsystem.ErrorState
@@ -229,58 +220,16 @@ fun SystemToolsScreen(
                     )
                 }
 
-                item(key = "sys_selfcheck") {
-                    SectionCard(
-                        title = stringResource(R.string.system_self_check_title),
-                        subtitle = stringResource(R.string.system_self_check_subtitle),
-                        trailing = {
-                            FilledTonalButton(
-                                onClick = viewModel::runSelfCheck,
-                                enabled = !uiState.selfCheckLoading
-                            ) {
-                                if (uiState.selfCheckLoading) {
-                                    LoadingIndicator(modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(spacing.xs))
-                                    Text(stringResource(R.string.system_self_check_running))
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(spacing.xs))
-                                    Text(stringResource(R.string.system_self_check_btn))
-                                }
-                            }
-                        }
-                    ) {
-                        if (!uiState.selfCheckError.isNullOrBlank()) {
-                            Text(
-                                text = uiState.selfCheckError!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.error
-                            )
-                        }
-                        uiState.selfCheck?.let { check ->
-                            val checkRows = listOf(
-                                R.string.system_self_check_sim to check.simStatus.ifBlank { "--" },
-                                R.string.system_self_check_antenna to check.antennaStatus.ifBlank { "--" },
-                                R.string.system_self_check_network to "${check.networkType.ifBlank { "--" }} · Level ${check.signalLevel.ifBlank { "--" }}",
-                                R.string.system_self_check_wan to check.wanIpv4.ifBlank { "--" },
-                                R.string.system_self_check_wifi to "2.4G: ${if (check.wifi2gEnabled) "On" else "Off"} · 5G: ${if (check.wifi5gEnabled) "On" else "Off"}",
-                                R.string.system_self_check_health to "${check.flashLevel.ifBlank { "-" }} / ${check.memoryLevel.ifBlank { "-" }} / ${check.temperatureLevel.ifBlank { "-" }}"
-                            )
-                            checkRows.forEachIndexed { idx, (labelRes, value) ->
-                                SettingValueRow(
-                                    label = stringResource(labelRes),
-                                    value = value
-                                )
-                                if (idx < checkRows.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                }
-                            }
-                        }
-                    }
+                item(key = "sys_diagnosis") {
+                    NetworkDiagnosisCard(
+                        diagnosisState = uiState.diagnosisState,
+                        onModeChanged = viewModel::setDiagnosisMode,
+                        onTargetChanged = viewModel::setDiagnosisTarget,
+                        onPingTimesChanged = viewModel::setDiagnosisPingTimes,
+                        onStart = viewModel::startDiagnosis,
+                        onStop = viewModel::stopDiagnosis,
+                        onClear = viewModel::clearDiagnosisOutput
+                    )
                 }
 
                 item(key = "sys_maintenance") {
@@ -303,84 +252,10 @@ fun SystemToolsScreen(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         SettingRow(
-                            title = stringResource(R.string.system_change_password_title),
-                            subtitle = stringResource(R.string.system_change_password_subtitle),
-                            leadingIcon = Icons.Rounded.LockReset,
-                            onClick = { viewModel.openSheet(ActiveSystemSheet.CHANGE_PASSWORD) }
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        SettingRow(
                             title = stringResource(R.string.system_reboot_now_title),
                             subtitle = stringResource(R.string.system_reboot_now_subtitle),
                             leadingIcon = Icons.Rounded.PowerSettingsNew,
                             onClick = { pendingConfirm = PendingSystemConfirm.REBOOT_DESTRUCTIVE }
-                        )
-                    }
-                }
-
-                item(key = "sys_time_ntp") {
-                    SectionCard(
-                        title = stringResource(R.string.system_time_title),
-                        subtitle = stringResource(R.string.system_time_subtitle)
-                    ) {
-                        SettingRow(
-                            title = stringResource(R.string.system_time_sheet_title),
-                            subtitle = uiState.routerTime.ifBlank { "--" },
-                            leadingIcon = Icons.Rounded.Schedule,
-                            onClick = { viewModel.openSheet(ActiveSystemSheet.ROUTER_TIME) }
-                        )
-                    }
-                }
-
-                item(key = "sys_wan_detect") {
-                    SectionCard(
-                        title = stringResource(R.string.system_wan_detect_title),
-                        subtitle = stringResource(R.string.system_wan_detect_subtitle)
-                    ) {
-                        SettingRow(
-                            title = stringResource(R.string.system_wan_detect_sheet_title),
-                            subtitle = uiState.wanDetectConfig?.let { cfg ->
-                                if (cfg.enabled) "Enabled · ${cfg.checkTimeSec}s interval" else "Disabled"
-                            } ?: "Configure auto-recovery probes",
-                            leadingIcon = Icons.Rounded.NetworkCheck,
-                            onClick = { viewModel.openSheet(ActiveSystemSheet.WAN_LINK_DETECT) }
-                        )
-                    }
-                }
-
-                item(key = "sys_factory_reset") {
-                    var confirmFactoryReset by remember { mutableStateOf(false) }
-                    SectionCard(
-                        title = stringResource(R.string.system_factory_reset_title),
-                        subtitle = stringResource(R.string.system_factory_reset_subtitle)
-                    ) {
-                        OutlinedButton(
-                            onClick = { confirmFactoryReset = true },
-                            enabled = !uiState.sheetBusy,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteForever,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(spacing.xs))
-                            Text(stringResource(R.string.system_factory_reset_btn))
-                        }
-                    }
-                    if (confirmFactoryReset) {
-                        ConfirmSheet(
-                            title = stringResource(R.string.system_factory_reset_confirm_title),
-                            impactMessage = stringResource(R.string.system_factory_reset_confirm_impact),
-                            confirmLabel = stringResource(R.string.system_factory_reset_btn),
-                            tier = ConfirmTier.DESTRUCTIVE,
-                            requiredConfirmationText = stringResource(R.string.system_factory_reset_token),
-                            onConfirm = {
-                                confirmFactoryReset = false
-                                viewModel.factoryReset()
-                            },
-                            onDismiss = { confirmFactoryReset = false }
                         )
                     }
                 }
@@ -397,6 +272,7 @@ fun SystemToolsScreen(
         )
         ActiveSystemSheet.LOGS -> SystemLogsSheet(
             logSettings = uiState.logSettings,
+            logSettingsAccessDenied = uiState.logSettingsAccessDenied,
             logLines = uiState.sysLogLines,
             loading = uiState.logsLoading,
             saving = uiState.logsSaving,
@@ -404,32 +280,6 @@ fun SystemToolsScreen(
             onRefresh = viewModel::loadSysLog,
             onSaveSettings = viewModel::saveLogSettings,
             onRequestClearLogs = { pendingConfirm = PendingSystemConfirm.CLEAR_LOGS },
-            onDismiss = viewModel::dismissSheet
-        )
-        ActiveSystemSheet.CHANGE_PASSWORD -> ChangePasswordSheet(
-            saving = uiState.passwordSaving,
-            errorMessage = uiState.passwordError,
-            onSubmit = viewModel::changeAdminPassword,
-            onDismiss = viewModel::dismissSheet
-        )
-        ActiveSystemSheet.ROUTER_TIME -> RouterTimeSheet(
-            config = uiState.timeConfig,
-            isLoading = uiState.sheetBusy,
-            isSaving = uiState.sheetBusy,
-            errorMessage = uiState.sheetError,
-            onRefresh = viewModel::loadRouterTimeConfig,
-            onSave = viewModel::saveRouterTimeConfig,
-            onSyncPhoneTime = viewModel::syncClientTime,
-            onDismiss = viewModel::dismissSheet
-        )
-        ActiveSystemSheet.WAN_LINK_DETECT -> WanLinkDetectSheet(
-            config = uiState.wanDetectConfig,
-            rescanAllowed = uiState.featureFlags.wanDetectRescanAvailable,
-            isLoading = uiState.sheetBusy,
-            isSaving = uiState.sheetBusy,
-            errorMessage = uiState.sheetError,
-            onRefresh = viewModel::loadWanLinkDetect,
-            onSave = viewModel::saveWanLinkDetect,
             onDismiss = viewModel::dismissSheet
         )
         null -> Unit

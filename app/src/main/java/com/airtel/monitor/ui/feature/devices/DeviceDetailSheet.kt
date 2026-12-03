@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -56,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.airtel.monitor.R
+import com.airtel.monitor.core.util.NetworkFormatters
 import com.airtel.monitor.core.util.OuiVendorLookup
 import com.airtel.monitor.data.dto.formatDurationText
 import com.airtel.monitor.data.model.DeviceItem
@@ -123,13 +123,13 @@ fun DeviceDetailSheet(
     onCopy: (label: String, value: String) -> Unit,
     onRename: () -> Unit,
     onResetAlias: () -> Unit,
+    maskSensitive: Boolean = true,
     isReserved: Boolean = false,
     isBlocked: Boolean = false,
-    showParentalButton: Boolean = false,
+    canBlockDevice: Boolean = true,
     isPolicySaving: Boolean = false,
     onReserveStaticIp: () -> Unit = {},
-    onToggleBlock: () -> Unit = {},
-    onOpenParental: () -> Unit = {}
+    onToggleBlock: () -> Unit = {}
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -138,6 +138,12 @@ fun DeviceDetailSheet(
     val spacing = AirtelTheme.spacing
     val colors = AirtelTheme.colors
     val formattedMac = OuiVendorLookup.formatMac(device.mac)
+    var revealMac by remember(device.mac, maskSensitive) { mutableStateOf(!maskSensitive) }
+    val displayMac = if (revealMac || !maskSensitive || formattedMac.isBlank()) {
+        formattedMac
+    } else {
+        NetworkFormatters.maskMac(formattedMac)
+    }
     var confirmReserve by remember { mutableStateOf(false) }
     var confirmBlockToggle by remember { mutableStateOf(false) }
 
@@ -305,9 +311,11 @@ fun DeviceDetailSheet(
                         )
                     }
                 }
-                if (!device.isRouter && formattedMac.isNotBlank()) {
+                if (canBlockDevice && !device.isRouter && formattedMac.isNotBlank()) {
                     OutlinedButton(
-                        onClick = { confirmBlockToggle = true },
+                        onClick = {
+                            if (isBlocked) onToggleBlock() else confirmBlockToggle = true
+                        },
                         enabled = !isPolicySaving,
                         shapes = ButtonDefaults.shapes()
                     ) {
@@ -317,19 +325,6 @@ fun DeviceDetailSheet(
                                 if (isBlocked) R.string.device_action_unblock
                                 else R.string.device_action_block
                             ),
-                            modifier = Modifier.padding(start = 6.dp)
-                        )
-                    }
-                }
-                if (showParentalButton && !device.isRouter) {
-                    OutlinedButton(
-                        onClick = onOpenParental,
-                        enabled = !isPolicySaving,
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = stringResource(R.string.devices_policy_parental),
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
@@ -346,7 +341,19 @@ fun DeviceDetailSheet(
                         modifier = Modifier.padding(horizontal = spacing.sm)
                     )
                 }
-                SettingValueRow(label = "MAC Address", value = formattedMac.ifBlank { "-" })
+                SettingValueRow(
+                    label = if (maskSensitive && formattedMac.isNotBlank()) {
+                        "MAC Address (${if (revealMac) "tap to mask" else "tap to reveal"})"
+                    } else {
+                        "MAC Address"
+                    },
+                    value = displayMac.ifBlank { "-" },
+                    onClick = if (maskSensitive && formattedMac.isNotBlank()) {
+                        { revealMac = !revealMac }
+                    } else {
+                        null
+                    }
+                )
                 SettingValueRow(label = "IPv4 Address", value = device.ip.ifBlank { "-" })
                 if (device.ipv6.isNotBlank()) {
                     SettingValueRow(label = "IPv6 Address", value = device.ipv6)
@@ -409,7 +416,7 @@ fun DeviceDetailSheet(
             impactMessage = stringResource(
                 R.string.device_reserve_confirm_impact,
                 device.alias,
-                formattedMac,
+                displayMac,
                 device.ip
             ),
             confirmLabel = stringResource(R.string.device_action_reserve_ip),
@@ -422,19 +429,11 @@ fun DeviceDetailSheet(
         )
     }
 
-    if (confirmBlockToggle) {
+    if (confirmBlockToggle && !isBlocked) {
         ConfirmSheet(
-            title = stringResource(
-                if (isBlocked) R.string.device_unblock_confirm_title else R.string.device_block_confirm_title,
-                device.alias
-            ),
-            impactMessage = stringResource(
-                if (isBlocked) R.string.device_unblock_confirm_impact else R.string.device_block_confirm_impact,
-                formattedMac
-            ),
-            confirmLabel = stringResource(
-                if (isBlocked) R.string.device_action_unblock else R.string.device_action_block
-            ),
+            title = stringResource(R.string.device_block_confirm_title, device.alias),
+            impactMessage = stringResource(R.string.device_block_confirm_impact, displayMac),
+            confirmLabel = stringResource(R.string.device_action_block),
             tier = ConfirmTier.CONNECTIVITY,
             onConfirm = {
                 confirmBlockToggle = false

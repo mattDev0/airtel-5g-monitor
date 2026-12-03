@@ -39,6 +39,7 @@ data class MessagesUiState(
     val loadedOnce: Boolean = false,
     val error: String? = null,
     val statusNote: String? = null,
+    val statusNoteIsError: Boolean = false,
     val selectedMessage: SmsMessage? = null,
     val showComposeSheet: Boolean = false,
     val composeInitialPhone: String = "",
@@ -112,6 +113,7 @@ class MessagesViewModel internal constructor(
             loadedOnce = loc.loadedOnce || repo.inbox != null || repo.outbox != null,
             error = loc.error,
             statusNote = loc.statusNote,
+            statusNoteIsError = loc.statusNoteIsError,
             selectedMessage = loc.selectedMessage,
             showComposeSheet = loc.showComposeSheet,
             composeInitialPhone = loc.composeInitialPhone,
@@ -199,17 +201,17 @@ class MessagesViewModel internal constructor(
 
     fun markAllRead() {
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isBusy = true, statusNote = null) }
+            local.update { it.copy(isBusy = true, statusNote = null, statusNoteIsError = false) }
             when (val res = smsRepository.markAllRead()) {
                 is RouterResult.Ok -> {
                     smsRepository.loadMessages(SmsFolder.INBOX, uiState.value.inboxPage.pageNumber)
                     val msg = "All inbox messages marked read"
-                    local.update { it.copy(isBusy = false, statusNote = msg) }
+                    local.update { it.copy(isBusy = false, statusNote = msg, statusNoteIsError = false) }
                     emitStatusMessage(msg)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isBusy = false, statusNote = "Error: $err") }
+                    local.update { it.copy(isBusy = false, statusNote = err, statusNoteIsError = true) }
                 }
             }
         }
@@ -222,7 +224,8 @@ class MessagesViewModel internal constructor(
                 showComposeSheet = true,
                 composeInitialPhone = initialPhone,
                 composeInitialBody = initialBody,
-                statusNote = null
+                statusNote = null,
+                statusNoteIsError = false
             )
         }
     }
@@ -233,7 +236,7 @@ class MessagesViewModel internal constructor(
 
     fun sendSms(phoneNumber: String, content: String) {
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isBusy = true, statusNote = null) }
+            local.update { it.copy(isBusy = true, statusNote = null, statusNoteIsError = false) }
             when (val res = smsRepository.sendSms(phoneNumber, content)) {
                 is RouterResult.Ok -> {
                     smsRepository.loadMessages(SmsFolder.OUTBOX, page = 1)
@@ -242,14 +245,15 @@ class MessagesViewModel internal constructor(
                         it.copy(
                             isBusy = false,
                             showComposeSheet = false,
-                            statusNote = msg
+                            statusNote = msg,
+                            statusNoteIsError = false
                         )
                     }
                     emitStatusMessage(msg)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isBusy = false, statusNote = "Error: $err") }
+                    local.update { it.copy(isBusy = false, statusNote = err, statusNoteIsError = true) }
                 }
             }
         }
@@ -257,7 +261,7 @@ class MessagesViewModel internal constructor(
 
     fun deleteMessage(message: SmsMessage) {
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isBusy = true, selectedMessage = null, statusNote = null) }
+            local.update { it.copy(isBusy = true, selectedMessage = null, statusNote = null, statusNoteIsError = false) }
             when (val res = smsRepository.deleteMessages(message.folder, listOf(message.index))) {
                 is RouterResult.Ok -> {
                     val currentPage = uiState.value.visiblePage.pageNumber
@@ -266,12 +270,12 @@ class MessagesViewModel internal constructor(
                         smsRepository.loadMessages(message.folder, currentPage - 1)
                     }
                     val msg = "Message deleted"
-                    local.update { it.copy(isBusy = false, statusNote = msg) }
+                    local.update { it.copy(isBusy = false, statusNote = msg, statusNoteIsError = false) }
                     emitStatusMessage(msg)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isBusy = false, statusNote = "Error: $err") }
+                    local.update { it.copy(isBusy = false, statusNote = err, statusNoteIsError = true) }
                 }
             }
         }
@@ -280,24 +284,24 @@ class MessagesViewModel internal constructor(
     fun deleteAllInCurrentFolder() {
         val folder = local.value.activeFolder
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isBusy = true, selectedMessage = null, statusNote = null) }
+            local.update { it.copy(isBusy = true, selectedMessage = null, statusNote = null, statusNoteIsError = false) }
             when (val res = smsRepository.deleteAll(folder)) {
                 is RouterResult.Ok -> {
                     smsRepository.loadMessages(folder, page = 1)
                     val msg = if (folder == SmsFolder.INBOX) "Inbox cleared" else "Outbox cleared"
-                    local.update { it.copy(isBusy = false, statusNote = msg) }
+                    local.update { it.copy(isBusy = false, statusNote = msg, statusNoteIsError = false) }
                     emitStatusMessage(msg)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isBusy = false, statusNote = "Error: $err") }
+                    local.update { it.copy(isBusy = false, statusNote = err, statusNoteIsError = true) }
                 }
             }
         }
     }
 
     fun openSettingsSheet() {
-        local.update { it.copy(showSettingsSheet = true, statusNote = null) }
+        local.update { it.copy(showSettingsSheet = true, statusNote = null, statusNoteIsError = false) }
         loadSettings()
     }
 
@@ -307,16 +311,16 @@ class MessagesViewModel internal constructor(
 
     fun saveSmsSettings(smsEnabled: Boolean, smscNumber: String, maxSize: Int) {
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isBusy = true, statusNote = null) }
+            local.update { it.copy(isBusy = true, statusNote = null, statusNoteIsError = false) }
             when (val res = smsRepository.saveSmsSettings(smsEnabled, smscNumber, maxSize)) {
                 is RouterResult.Ok -> {
                     val msg = "SMS settings saved"
-                    local.update { it.copy(isBusy = false, showSettingsSheet = false, statusNote = msg) }
+                    local.update { it.copy(isBusy = false, showSettingsSheet = false, statusNote = msg, statusNoteIsError = false) }
                     emitStatusMessage(msg)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isBusy = false, statusNote = "Error: $err") }
+                    local.update { it.copy(isBusy = false, statusNote = err, statusNoteIsError = true) }
                 }
             }
         }
@@ -426,6 +430,7 @@ class MessagesViewModel internal constructor(
         val loadedOnce: Boolean = false,
         val error: String? = null,
         val statusNote: String? = null,
+        val statusNoteIsError: Boolean = false,
         val selectedMessage: SmsMessage? = null,
         val showComposeSheet: Boolean = false,
         val composeInitialPhone: String = "",

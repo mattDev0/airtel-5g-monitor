@@ -4,11 +4,8 @@ import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.RouterSession
 import com.airtel.monitor.core.network.SettingsWriter
 import com.airtel.monitor.core.network.WriteSpec
-import com.airtel.monitor.core.util.Phase71Validators
 import com.airtel.monitor.data.dto.NetworkModeSnapshot
 import com.airtel.monitor.data.dto.parseNetworkMode218
-import com.airtel.monitor.data.model.ApnConfigSnapshot
-import com.airtel.monitor.data.model.ApnProfile
 import com.airtel.monitor.data.model.MobileAdvancedConfig
 import com.airtel.monitor.data.model.NetworkModeCatalog
 import com.airtel.monitor.data.model.RouterFeatureFlags
@@ -16,9 +13,10 @@ import com.airtel.monitor.data.model.TrafficLimitSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
 
 class MobileRepository(
     private val session: RouterSession,
@@ -28,11 +26,13 @@ class MobileRepository(
     private val _advancedConfig = MutableStateFlow<MobileAdvancedConfig?>(null)
     val advancedConfig: StateFlow<MobileAdvancedConfig?> = _advancedConfig.asStateFlow()
 
-    private val _apnConfig = MutableStateFlow<ApnConfigSnapshot?>(null)
-    val apnConfig: StateFlow<ApnConfigSnapshot?> = _apnConfig.asStateFlow()
-
     private val _trafficSettings = MutableStateFlow<TrafficLimitSettings?>(null)
     val trafficSettings: StateFlow<TrafficLimitSettings?> = _trafficSettings.asStateFlow()
+
+    fun reset() {
+        _advancedConfig.value = null
+        _trafficSettings.value = null
+    }
 
     suspend fun setMobileData(on: Boolean): RouterResult<String> =
         setNetworkSwitch(cmd = 222, key = "dialMode", on = on, label = "Mobile data")
@@ -91,16 +91,6 @@ class MobileRepository(
                 json.optString("message", "").ifEmpty { "Router rejected the network search" },
                 reply
             )
-        }
-    }
-
-    fun readNetworkMode(): RouterResult<NetworkModeSnapshot> {
-        return when (val res = session.execute(218)) {
-            is RouterResult.Ok -> RouterResult.Ok(parseNetworkMode218(res.data))
-            is RouterResult.NotLoggedIn -> res
-            is RouterResult.LimitedAccess -> res
-            is RouterResult.Unreachable -> res
-            is RouterResult.BadResponse -> res
         }
     }
 
@@ -211,7 +201,12 @@ class MobileRepository(
                     enabled
                 },
                 verifyRetries = 4,
-                verifyDelayMs = 1000L
+                verifyDelayMs = 1000L,
+                postAccepted = { postJson ->
+                    postJson.has("message") &&
+                        postJson.optString("message", "") == "" &&
+                        (!postJson.has("success") || postJson.optBoolean("success", false))
+                }
             )
         )
     }
@@ -251,163 +246,12 @@ class MobileRepository(
                     snap
                 },
                 verifyRetries = 4,
-                verifyDelayMs = 1000L
-            )
-        )
-    }
-
-    /** Reads primary APN IP type/MTU/NAT (`cmd 213 subcmd 3`) and profile list (`cmd 248`). */
-    fun loadApnConfig(): RouterResult<ApnConfigSnapshot> {
-        val basicRes = session.execute(213, method = "GET", extra = mapOf("subcmd" to 3))
-        val listRes = session.execute(248, method = "GET")
-        val basicJson = basicRes.getOrNull()
-        val listJson = listRes.getOrNull()
-
-        if (basicJson == null && listJson == null) {
-            return when {
-                basicRes is RouterResult.NotLoggedIn -> basicRes
-                listRes is RouterResult.NotLoggedIn -> listRes
-                basicRes is RouterResult.LimitedAccess -> basicRes
-                listRes is RouterResult.LimitedAccess -> listRes
-                basicRes is RouterResult.Unreachable -> basicRes
-                listRes is RouterResult.Unreachable -> listRes
-                else -> basicRes as? RouterResult.BadResponse
-                    ?: listRes as? RouterResult.BadResponse
-                    ?: RouterResult.BadResponse("Could not read APN configuration")
-            }
-        }
-
-        val snap = parseApnSnapshot(basicJson ?: JSONObject(), listJson ?: JSONObject())
-        _apnConfig.value = snap
-        return RouterResult.Ok(snap)
-    }
-
-    /** Saves APN IP type (`IP`/`IPV6`/`IPV4V6`), MTU, and NAT switch (`cmd 213 subcmd 3`). */
-    suspend fun saveApnBasic(
-        selectType: String,
-        mtu: Int,
-        natEnabled: Boolean
-    ): RouterResult<ApnConfigSnapshot> {
-        val cleanType = selectType.trim().uppercase(Locale.US)
-        if (cleanType !in setOf("IP", "IPV6", "IPV4V6")) {
-            return RouterResult.BadResponse("Unsupported IP type: $cleanType")
-        }
-        Phase71Validators.validateApnMtu(mtu.toString(), cleanType)?.let {
-            return RouterResult.BadResponse(it)
-        }
-        val natStr = if (natEnabled) "1" else "0"
-        return writer.write(
-            WriteSpec(
-                cmd = 213,
-                readCmd = 213,
-                readExtra = mapOf("subcmd" to 3),
-                buildPayload = {
-                    mapOf(
-                        "subcmd" to 3,
-                        "selectType" to cleanType,
-                        "apnMTU" to mtu.toString(),
-                        "apnNatName" to natStr
-                    )
-                },
-                verify = { readBack ->
-                    readBack.optString("selectType").equals(cleanType, ignoreCase = true) &&
-                        readBack.optString("apnMTU") == mtu.toString() &&
-                        readBack.optString("apnNatName") == natStr
-                },
-                parseResult = { readBack ->
-                    val existing = _apnConfig.value ?: ApnConfigSnapshot()
-                    val updated = existing.copy(
-                        selectType = readBack.optString("selectType", cleanType).uppercase(Locale.US),
-                        mtu = readBack.optString("apnMTU", mtu.toString()).toIntOrNull() ?: mtu,
-                        natEnabled = readBack.optString("apnNatName", natStr) == "1"
-                    )
-                    _apnConfig.value = updated
-                    updated
-                },
-                verifyRetries = 4,
-                verifyDelayMs = 1500L
-            )
-        )
-    }
-
-    /** Saves the APN profile table (`cmd 248` `APN_INFO_PROCESS`). */
-    suspend fun saveApnProfiles(profiles: List<ApnProfile>): RouterResult<ApnConfigSnapshot> {
-        if (profiles.isEmpty()) {
-            return RouterResult.BadResponse("At least one APN profile is required")
-        }
-        if (profiles.count { it.isEditable } > 4) {
-            return RouterResult.BadResponse("Router allows up to 4 custom editable APN profiles")
-        }
-        for (p in profiles) {
-            if (p.isEditable) {
-                Phase71Validators.validateApnString(p.name, "Profile name")?.let {
-                    return RouterResult.BadResponse(it)
+                verifyDelayMs = 1000L,
+                postAccepted = { postJson ->
+                    postJson.has("message") &&
+                        postJson.optString("message", "") == "" &&
+                        (!postJson.has("success") || postJson.optBoolean("success", false))
                 }
-                Phase71Validators.validateApnString(p.apnName, "APN")?.let {
-                    return RouterResult.BadResponse(it)
-                }
-                Phase71Validators.validateApnCredential(p.username, "Username")?.let {
-                    return RouterResult.BadResponse(it)
-                }
-                Phase71Validators.validateApnCredential(p.password, "Password")?.let {
-                    return RouterResult.BadResponse(it)
-                }
-            }
-        }
-        val array = JSONArray()
-        profiles.forEach { p ->
-            array.put(
-                JSONObject().apply {
-                    put("name", p.name.trim())
-                    put("apnName", p.apnName.trim())
-                    put("selectAuthtication", p.selectAuthentication)
-                    put("apnUserName", p.username)
-                    put("apnUserPassword", p.password)
-                    put("edit_flag", if (p.isEditable) "1" else "0")
-                    put("default_flag", if (p.isDefault) "1" else "0")
-                }
-            )
-        }
-        val expectedDefault = profiles.firstOrNull { it.isDefault }?.apnName?.trim()
-        return writer.write(
-            WriteSpec(
-                cmd = 248,
-                readCmd = 248,
-                buildPayload = { mapOf("apn_list" to array) },
-                verify = { readBack ->
-                    val readProfiles = parseApnProfiles(readBack)
-                    val readDefault = readProfiles.firstOrNull { it.isDefault }?.apnName
-                    readProfiles.size == profiles.size &&
-                        (expectedDefault == null || readDefault == expectedDefault)
-                },
-                parseResult = { readBack ->
-                    val existing = _apnConfig.value ?: ApnConfigSnapshot()
-                    val updated = existing.copy(profiles = parseApnProfiles(readBack))
-                    _apnConfig.value = updated
-                    updated
-                },
-                verifyRetries = 5,
-                verifyDelayMs = 1500L
-            )
-        )
-    }
-
-    /** Restores router factory APN profile defaults (`cmd 248` `apn_reset = "1"`). */
-    suspend fun resetApnProfiles(): RouterResult<ApnConfigSnapshot> {
-        return writer.write(
-            WriteSpec(
-                cmd = 248,
-                readCmd = 248,
-                buildPayload = { mapOf("apn_reset" to "1") },
-                verify = { readBack -> readBack.has("apn_list") },
-                parseResult = { readBack ->
-                    val existing = _apnConfig.value ?: ApnConfigSnapshot()
-                    val updated = existing.copy(profiles = parseApnProfiles(readBack))
-                    _apnConfig.value = updated
-                    updated
-                },
-                verifyRetries = 5,
-                verifyDelayMs = 1500L
             )
         )
     }
@@ -478,7 +322,8 @@ class MobileRepository(
                     val rbSwitch = readBack.optString("limitSwitch") == switchValue
                     val rbDay = readBack.optString("startDate") == startDate.toString()
                     val rbSize = !limitEnabled || readBack.optString("limitSize") == finalSize
-                    rbSwitch && rbDay && rbSize
+                    val rbUnit = parseTrafficSettings(readBack).unitCode == cleanUnit
+                    rbSwitch && rbDay && rbSize && rbUnit
                 },
                 parseResult = { readBack ->
                     statusRepository?.updateCachedTraffic337(readBack)
@@ -510,6 +355,7 @@ class MobileRepository(
         postTrafficReset(usedFlowMbString = null)
 
     private suspend fun postTrafficReset(usedFlowMbString: String?): RouterResult<TrafficLimitSettings> {
+        val targetMb = usedFlowMbString?.toDoubleOrNull()
         return writer.write(
             WriteSpec(
                 cmd = 337,
@@ -523,8 +369,18 @@ class MobileRepository(
                     }
                 },
                 verify = { readBack ->
-                    readBack.has("mon_download_flow") || readBack.has("ul_mon_flow") ||
+                    val hasFields = readBack.has("mon_download_flow") || readBack.has("ul_mon_flow") ||
                         readBack.has("dl_mon_flow") || readBack.has("limitSwitch")
+                    if (!hasFields) {
+                        false
+                    } else {
+                        val parsed = parseTrafficSettings(readBack)
+                        if (targetMb == null) {
+                            parsed.totalUsedMb <= 1.0
+                        } else {
+                            abs(parsed.totalUsedMb - targetMb) <= max(2.0, targetMb * 0.05)
+                        }
+                    }
                 },
                 parseResult = { readBack ->
                     statusRepository?.updateCachedTraffic337(readBack)
@@ -536,38 +392,6 @@ class MobileRepository(
                 verifyDelayMs = 800L
             )
         )
-    }
-
-    private fun parseApnSnapshot(basic: JSONObject, listJson: JSONObject): ApnConfigSnapshot {
-        val type = basic.optString("selectType", "IPV4V6").trim().ifEmpty { "IPV4V6" }.uppercase(Locale.US)
-        val mtu = basic.optString("apnMTU", "1500").trim().toIntOrNull() ?: 1500
-        val nat = basic.optString("apnNatName", "1").trim() == "1"
-        return ApnConfigSnapshot(
-            selectType = type,
-            mtu = mtu,
-            natEnabled = nat,
-            profiles = parseApnProfiles(listJson)
-        )
-    }
-
-    private fun parseApnProfiles(json: JSONObject): List<ApnProfile> {
-        val arr = json.optJSONArray("apn_list") ?: return emptyList()
-        val list = ArrayList<ApnProfile>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            list.add(
-                ApnProfile(
-                    name = obj.optString("name", ""),
-                    apnName = obj.optString("apnName", ""),
-                    selectAuthentication = obj.optString("selectAuthtication", "0").ifEmpty { "0" },
-                    username = obj.optString("apnUserName", ""),
-                    password = obj.optString("apnUserPassword", ""),
-                    isDefault = obj.optString("default_flag", "0") == "1",
-                    isEditable = obj.optString("edit_flag", "1") == "1"
-                )
-            )
-        }
-        return list
     }
 
     private fun parseTrafficSettings(json: JSONObject): TrafficLimitSettings {

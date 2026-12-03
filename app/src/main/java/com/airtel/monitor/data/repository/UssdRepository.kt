@@ -54,12 +54,16 @@ class UssdRepository(
         ussdCode: String?,
         waitForReply: Boolean
     ): RouterResult<UssdSessionResult> {
+        val maxVerifyAttempts = if (waitForReply) 4 else 1
+        var verifyAttempts = 0
         var decodedOutcome: RouterResult<UssdSessionResult>? = null
 
         val writeRes = writer.write(
             WriteSpec(
                 cmd = 350,
                 readCmd = 350,
+                skipPreRead = true,
+                skipVerifyRead = !waitForReply,
                 buildPayload = {
                     buildMap {
                         put("subcmd", subcmd)
@@ -82,15 +86,21 @@ class UssdRepository(
                         decodedOutcome = RouterResult.Ok(UssdSessionResult(cancelled = true))
                         true
                     } else {
-                        decodedOutcome = interpretReadBack(readBack)
-                        true
+                        verifyAttempts++
+                        val decoded = Phase71Validators.decodeUssdResponse(readBack.optString("message", ""))
+                        if (decoded !is UssdDecodedMessage.Empty || verifyAttempts >= maxVerifyAttempts) {
+                            decodedOutcome = interpretDecoded(decoded, readBack)
+                            true
+                        } else {
+                            false
+                        }
                     }
                 },
                 parseResult = {
                     UssdSessionResult(cancelled = !waitForReply)
                 },
                 writeTimeoutSeconds = 20L,
-                verifyRetries = 1,
+                verifyRetries = maxVerifyAttempts,
                 verifyDelayMs = if (waitForReply) 3000L else 0L
             )
         )
@@ -98,10 +108,9 @@ class UssdRepository(
         return decodedOutcome ?: writeRes
     }
 
-    private fun interpretReadBack(readBack: JSONObject): RouterResult<UssdSessionResult> {
-        val rawMsg = readBack.optString("message", "")
+    private fun interpretDecoded(decoded: UssdDecodedMessage, readBack: JSONObject): RouterResult<UssdSessionResult> {
         val needReply = readBack.optString("need_reply", "0") == "1"
-        return when (val decoded = Phase71Validators.decodeUssdResponse(rawMsg)) {
+        return when (decoded) {
             is UssdDecodedMessage.Empty ->
                 RouterResult.BadResponse("No response returned from the network")
             is UssdDecodedMessage.Timeout ->

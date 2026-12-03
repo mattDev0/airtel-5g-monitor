@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.airtel.monitor.core.di.AppContainer
+import com.airtel.monitor.core.network.RouterProfileResolver
 import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.RouterSession
 import com.airtel.monitor.core.network.RouterSettings
@@ -48,17 +49,13 @@ class OnboardingViewModel(
     gatewayInfo: WifiGatewayInfo,
     private val testProbe: suspend (host: String, username: String, password: String) -> RouterResult<String>,
     private val onApplySettings: (host: String, username: String, password: String, onboardingCompleted: Boolean) -> Unit,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onSkip: () -> Unit = {
+        onApplySettings(preferredHost(initialHost, gatewayInfo), initialUsername.trim().ifEmpty { "user" }, initialPassword, true)
+    }
 ) : ViewModel() {
 
-    private val initialPreFilledHost =
-        if (gatewayInfo.isWifiConnected && !gatewayInfo.gatewayIp.isNullOrBlank() &&
-            (initialHost.isBlank() || initialHost == "192.168.1.1")
-        ) {
-            gatewayInfo.gatewayIp
-        } else {
-            initialHost.ifBlank { "192.168.1.1" }
-        }
+    private val initialPreFilledHost = preferredHost(initialHost, gatewayInfo)
 
     private val _uiState = MutableStateFlow(
         OnboardingUiState(
@@ -90,13 +87,7 @@ class OnboardingViewModel(
 
     fun refreshGateway(gatewayInfo: WifiGatewayInfo) {
         _uiState.update { state ->
-            val updatedHost = if (gatewayInfo.isWifiConnected && !gatewayInfo.gatewayIp.isNullOrBlank() &&
-                (state.routerHost.isBlank() || state.routerHost == "192.168.1.1")
-            ) {
-                gatewayInfo.gatewayIp
-            } else {
-                state.routerHost
-            }
+            val updatedHost = preferredHost(state.routerHost, gatewayInfo)
             state.copy(
                 routerHost = updatedHost,
                 isWifiConnected = gatewayInfo.isWifiConnected,
@@ -122,9 +113,9 @@ class OnboardingViewModel(
             }
             val nextStatus = when (result) {
                 is RouterResult.Ok -> OnboardingTestStatus.Connected(
-                    result.data.ifBlank { "Airtel ODU" }
+                    result.data.ifBlank { "Router" }
                 )
-                is RouterResult.LimitedAccess -> OnboardingTestStatus.Connected("Airtel ODU")
+                is RouterResult.LimitedAccess -> OnboardingTestStatus.Connected("Router")
                 is RouterResult.NotLoggedIn -> OnboardingTestStatus.WrongPassword(
                     result.errorMessage().ifBlank { "Incorrect router username or password" }
                 )
@@ -146,10 +137,7 @@ class OnboardingViewModel(
     }
 
     fun skipForNow(onDone: () -> Unit) {
-        val state = _uiState.value
-        val cleanHost = sanitizeHost(state.routerHost).ifEmpty { "192.168.1.1" }
-        val cleanUser = state.username.trim().ifEmpty { "user" }
-        onApplySettings(cleanHost, cleanUser, state.password, true)
+        onSkip()
         onDone()
     }
 
@@ -179,27 +167,46 @@ class OnboardingViewModel(
                         when (val loginRes = tempSession.login()) {
                             is RouterResult.Ok -> {
                                 tempSession.execute(113, method = "GET")
-                                    .map { it.optString("board_type", "Airtel ODU") }
-                                    .let { info -> if (info is RouterResult.Ok) info else RouterResult.Ok("Airtel ODU") }
+                                    .map { it.optString("board_type", "").ifBlank { "Router" } }
+                                    .let { info -> if (info is RouterResult.Ok) info else RouterResult.Ok("Router") }
                             }
-                            is RouterResult.LimitedAccess -> RouterResult.Ok("Airtel ODU")
+                            is RouterResult.LimitedAccess -> RouterResult.Ok("Router")
                             is RouterResult.NotLoggedIn -> loginRes
                             is RouterResult.Unreachable -> loginRes
                             is RouterResult.BadResponse -> loginRes
                         }
                     },
                     onApplySettings = { host, user, pass, done ->
-                        container.preferencesRepository.updateSettings(
-                            host = host,
-                            user = user,
-                            pass = pass,
-                            onboardingCompleted = done
-                        )
-                        container.statusRepository.resetState()
+                        // Same host updates that router; a new host adds a router and makes it active.
+                        container.launchIo {
+                            // Record which model this is so a second router at the same IP gets its own profile.
+                            val model = container.routerIdentityProbe.identify(host)
+                            container.preferencesRepository.saveRouterLogin(host, user, pass, done, model)
+                            container.routerProfiles.onRouterLoginSaved()
+                            container.resetRouterCaches()
+                            withContext(Dispatchers.Main) { onCompletedRefresh() }
+                        }
+                    },
+                    onSkip = {
+                        container.preferencesRepository.updateSettings(onboardingCompleted = true)
                         onCompletedRefresh()
                     }
                 )
             }
         }
     }
+}
+
+/**
+ * Host to prefill: the Wi-Fi gateway when it's on a different subnet from [currentHost] (a router that
+ * isn't set up yet), otherwise [currentHost].
+ */
+internal fun preferredHost(currentHost: String, gatewayInfo: WifiGatewayInfo): String {
+    val host = currentHost.trim()
+    val gw = gatewayInfo.gatewayIp?.trim().orEmpty()
+    if (!gatewayInfo.isWifiConnected || gw.isEmpty()) return host.ifBlank { "192.168.1.1" }
+    if (host.isBlank()) return gw
+    val hostPrefix = RouterProfileResolver.ipv4Prefix24(RouterProfileResolver.cleanHost(host))
+    val gwPrefix = RouterProfileResolver.ipv4Prefix24(gw)
+    return if (hostPrefix != null && gwPrefix != null && hostPrefix != gwPrefix) gw else host
 }

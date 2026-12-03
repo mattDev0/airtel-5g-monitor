@@ -19,7 +19,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Visibility
@@ -63,7 +62,6 @@ import com.airtel.monitor.core.util.NetworkFormatters
 import com.airtel.monitor.core.util.QrCodeGenerator
 import com.airtel.monitor.core.util.WifiAndLanValidators
 import com.airtel.monitor.data.model.LanConfig
-import com.airtel.monitor.data.model.SimPinState
 import com.airtel.monitor.data.model.WifiBandDetail
 import com.airtel.monitor.data.model.WifiBandDetails
 import com.airtel.monitor.data.repository.WifiRepository.WifiBand
@@ -80,6 +78,7 @@ fun WifiBandEditorSheet(
     initialDetail: WifiBandDetail,
     hasWifiSamesSupported: Boolean,
     initialWifiSames: Boolean,
+    isLoading: Boolean = false,
     isSaving: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
@@ -117,7 +116,7 @@ fun WifiBandEditorSheet(
 
     val ssidError = WifiAndLanValidators.validateSsid(ssidInput)
     val keyError = WifiAndLanValidators.validateWifiPassword(keyInput, authTypeInput)
-    val canSave = ssidError == null && keyError == null && !isSaving
+    val canSave = ssidError == null && keyError == null && !isLoading && !isSaving
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -322,6 +321,7 @@ fun WifiBandEditorSheet(
 @Composable
 fun WifiQrSheet(
     bandDetails: WifiBandDetails,
+    isLoading: Boolean = false,
     maskSensitive: Boolean,
     onCopyPassword: (label: String, password: String) -> Unit,
     onDismiss: () -> Unit
@@ -351,7 +351,7 @@ fun WifiQrSheet(
             hidden = !activeDetail.visibleBroadcast
         )
     }
-    val qrMatrix = remember(payload) { QrCodeGenerator.encode(payload) }
+    val qrMatrix = remember(payload) { runCatching { QrCodeGenerator.encodeWithFallback(payload) }.getOrNull() }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val qrForeground = if (isDark) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface
@@ -417,13 +417,30 @@ fun WifiQrSheet(
                 }
             }
 
-            QrCode(
-                matrix = qrMatrix,
-                contentDescriptionText = "${activeDetail.ssid} QR Code",
-                foreground = qrForeground,
-                background = qrBackground,
-                modifier = Modifier.widthIn(max = 240.dp).fillMaxWidth()
-            )
+            if (isLoading) {
+                LoadingIndicator(modifier = Modifier.size(32.dp))
+            } else if (qrMatrix != null) {
+                QrCode(
+                    matrix = qrMatrix,
+                    contentDescriptionText = "${activeDetail.ssid} QR Code",
+                    foreground = qrForeground,
+                    background = qrBackground,
+                    modifier = Modifier.widthIn(max = 240.dp).fillMaxWidth()
+                )
+            } else {
+                Surface(
+                    shape = AirtelTheme.shapes.tile,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Wi-Fi credentials exceed QR capacity; copy password below to share.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(spacing.md)
+                    )
+                }
+            }
 
             Surface(
                 shape = AirtelTheme.shapes.tile,
@@ -511,300 +528,10 @@ fun WifiQrSheet(
 }
 
 @Composable
-fun SimPinSheet(
-    state: SimPinState,
-    isLoading: Boolean,
-    isSaving: Boolean,
-    statusMessage: String?,
-    onSetPinLockEnabled: (enable: Boolean, pin: String) -> Unit,
-    onUnlockPin: (pin: String) -> Unit,
-    onUnlockPuk: (puk: String, newPin: String) -> Unit,
-    onChangePin: (oldPin: String, newPin: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val spacing = AirtelTheme.spacing
-    val colors = AirtelTheme.colors
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-    )
-
-    var pinInput by remember { mutableStateOf("") }
-    var pukInput by remember { mutableStateOf("") }
-    var newPinInput by remember { mutableStateOf("") }
-    var confirmPinInput by remember { mutableStateOf("") }
-    var showChangeSection by remember { mutableStateOf(false) }
-    var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AirtelTheme.shapes.sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.xl, vertical = spacing.sm)
-                .padding(bottom = spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(spacing.md),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = AirtelTheme.shapes.tile,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = stringResource(R.string.settings_sim_sheet_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.settings_sim_attempts_fmt,
-                            state.pinAttemptsLeft,
-                            state.pukAttemptsLeft
-                        ),
-                        style = MaterialTheme.typography.bodySmall.merge(TabularMonospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (isLoading) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    LoadingIndicator(modifier = Modifier.size(28.dp))
-                }
-            } else if (!state.simInserted) {
-                Text(
-                    text = stringResource(R.string.settings_sim_not_inserted),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else if (state.pukRequired) {
-                val pukErr = WifiAndLanValidators.validatePuk(pukInput)
-                val newPinErr = WifiAndLanValidators.validatePin(newPinInput)
-                val mismatch = confirmPinInput.isNotEmpty() && confirmPinInput != newPinInput
-
-                OutlinedTextField(
-                    value = pukInput,
-                    onValueChange = { pukInput = it.filter(Char::isDigit).take(8) },
-                    label = { Text(stringResource(R.string.settings_sim_puk_code)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = pukInput.isNotEmpty() && pukErr != null,
-                    supportingText = if (pukInput.isNotEmpty() && pukErr != null) { { Text(pukErr) } } else null,
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = newPinInput,
-                    onValueChange = { newPinInput = it.filter(Char::isDigit).take(8) },
-                    label = { Text(stringResource(R.string.settings_sim_new_pin)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = newPinInput.isNotEmpty() && newPinErr != null,
-                    supportingText = if (newPinInput.isNotEmpty() && newPinErr != null) { { Text(newPinErr) } } else null,
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = confirmPinInput,
-                    onValueChange = { confirmPinInput = it.filter(Char::isDigit).take(8) },
-                    label = { Text(stringResource(R.string.settings_sim_confirm_pin)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = mismatch,
-                    supportingText = if (mismatch) {
-                        { Text(stringResource(R.string.settings_sim_pin_mismatch)) }
-                    } else null,
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = {
-                        pendingConfirmAction = {
-                            onUnlockPuk(pukInput, newPinInput)
-                            pukInput = ""
-                            newPinInput = ""
-                            confirmPinInput = ""
-                        }
-                    },
-                    enabled = !isSaving && pukErr == null && newPinErr == null && confirmPinInput == newPinInput,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.settings_sim_unlock_puk_btn))
-                }
-            } else if (state.pinRequired) {
-                val pinErr = WifiAndLanValidators.validatePin(pinInput)
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { pinInput = it.filter(Char::isDigit).take(8) },
-                    label = { Text(stringResource(R.string.settings_sim_current_pin)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = pinInput.isNotEmpty() && pinErr != null,
-                    supportingText = if (pinInput.isNotEmpty() && pinErr != null) { { Text(pinErr) } } else null,
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = {
-                        pendingConfirmAction = {
-                            onUnlockPin(pinInput)
-                            pinInput = ""
-                        }
-                    },
-                    enabled = !isSaving && pinErr == null,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.settings_sim_unlock_pin_btn))
-                }
-            } else {
-                val pinErr = WifiAndLanValidators.validatePin(pinInput)
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { pinInput = it.filter(Char::isDigit).take(8) },
-                    label = { Text(stringResource(R.string.settings_sim_current_pin)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = pinInput.isNotEmpty() && pinErr != null,
-                    supportingText = if (pinInput.isNotEmpty() && pinErr != null) { { Text(pinErr) } } else null,
-                    singleLine = true,
-                    enabled = !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Button(
-                    onClick = {
-                        val targetEnable = !state.pinLockEnabled
-                        pendingConfirmAction = {
-                            onSetPinLockEnabled(targetEnable, pinInput)
-                            pinInput = ""
-                        }
-                    },
-                    enabled = !isSaving && pinErr == null,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        if (state.pinLockEnabled) {
-                            stringResource(R.string.settings_sim_disable_pin_btn)
-                        } else {
-                            stringResource(R.string.settings_sim_enable_pin_btn)
-                        }
-                    )
-                }
-
-                if (state.pinLockEnabled) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    TextButton(
-                        onClick = { showChangeSection = !showChangeSection },
-                        modifier = Modifier.align(Alignment.Start)
-                    ) {
-                        Text(stringResource(R.string.settings_sim_change_pin_btn))
-                    }
-                    if (showChangeSection) {
-                        val newPinErr = WifiAndLanValidators.validatePin(newPinInput)
-                        val mismatch = confirmPinInput.isNotEmpty() && confirmPinInput != newPinInput
-                        OutlinedTextField(
-                            value = newPinInput,
-                            onValueChange = { newPinInput = it.filter(Char::isDigit).take(8) },
-                            label = { Text(stringResource(R.string.settings_sim_new_pin)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            visualTransformation = PasswordVisualTransformation(),
-                            isError = newPinInput.isNotEmpty() && newPinErr != null,
-                            supportingText = if (newPinInput.isNotEmpty() && newPinErr != null) { { Text(newPinErr) } } else null,
-                            singleLine = true,
-                            enabled = !isSaving,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = confirmPinInput,
-                            onValueChange = { confirmPinInput = it.filter(Char::isDigit).take(8) },
-                            label = { Text(stringResource(R.string.settings_sim_confirm_pin)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            visualTransformation = PasswordVisualTransformation(),
-                            isError = mismatch,
-                            supportingText = if (mismatch) {
-                                { Text(stringResource(R.string.settings_sim_pin_mismatch)) }
-                            } else null,
-                            singleLine = true,
-                            enabled = !isSaving,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                pendingConfirmAction = {
-                                    onChangePin(pinInput, newPinInput)
-                                    pinInput = ""
-                                    newPinInput = ""
-                                    confirmPinInput = ""
-                                }
-                            },
-                            enabled = !isSaving && pinErr == null && newPinErr == null && confirmPinInput == newPinInput,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.settings_sim_change_pin_btn))
-                        }
-                    }
-                }
-            }
-
-            if (!statusMessage.isNullOrBlank()) {
-                val isOk = statusMessage.contains("unlock", ignoreCase = true) ||
-                    statusMessage.contains("updated", ignoreCase = true) ||
-                    statusMessage.contains("enabled", ignoreCase = true) ||
-                    statusMessage.contains("disabled", ignoreCase = true)
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isOk) colors.success else colors.error
-                )
-            }
-        }
-    }
-
-    pendingConfirmAction?.let { action ->
-        ConfirmSheet(
-            title = stringResource(R.string.settings_sim_confirm_title),
-            impactMessage = stringResource(R.string.settings_sim_confirm_impact),
-            confirmLabel = stringResource(R.string.action_continue),
-            tier = ConfirmTier.CONNECTIVITY,
-            onDismiss = { pendingConfirmAction = null },
-            onConfirm = {
-                pendingConfirmAction = null
-                action()
-            }
-        )
-    }
-}
-
-@Composable
 fun LanDhcpEditorSheet(
     currentHost: String,
     initialConfig: LanConfig,
+    isLoading: Boolean = false,
     isSaving: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
@@ -1045,7 +772,7 @@ fun LanDhcpEditorSheet(
                 )
             }
 
-            val shownError = validationError ?: errorMessage?.takeIf { it.startsWith("Error:") || it.startsWith("Invalid") }
+            val shownError = validationError ?: errorMessage
             if (shownError != null) {
                 Text(
                     text = shownError,
@@ -1064,7 +791,7 @@ fun LanDhcpEditorSheet(
                 }
                 Button(
                     onClick = { showConfirm = true },
-                    enabled = validationError == null && !isSaving
+                    enabled = validationError == null && !isLoading && !isSaving
                 ) {
                     if (isSaving) {
                         LoadingIndicator(

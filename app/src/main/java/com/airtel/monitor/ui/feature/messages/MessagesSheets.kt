@@ -32,6 +32,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -173,6 +174,7 @@ internal fun ComposeSmsSheet(
     maxWeightedLength: Int,
     isBusy: Boolean,
     serverMessage: String?,
+    serverMessageIsError: Boolean = false,
     onDismiss: () -> Unit,
     onRequestSend: (phone: String, body: String) -> Unit
 ) {
@@ -249,7 +251,7 @@ internal fun ComposeSmsSheet(
                 )
             }
 
-            val err = validationError ?: serverMessage?.takeIf { it.startsWith("Error:") }
+            val err = validationError ?: serverMessage?.takeIf { serverMessageIsError }
             if (err != null) {
                 Text(
                     text = err,
@@ -299,6 +301,7 @@ internal fun SmsSettingsSheet(
     settings: SmsSettingsConfig,
     isBusy: Boolean,
     serverMessage: String?,
+    serverMessageIsError: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (enabled: Boolean, smscNumber: String, maxSize: Int) -> Unit
 ) {
@@ -373,7 +376,7 @@ internal fun SmsSettingsSheet(
                 shape = AirtelTheme.shapes.input
             )
 
-            val err = validationError ?: serverMessage?.takeIf { it.startsWith("Error:") }
+            val err = validationError ?: serverMessage?.takeIf { serverMessageIsError }
             if (err != null) {
                 Text(
                     text = err,
@@ -538,18 +541,20 @@ internal fun UssdDialerSheet(
                             onClick = {
                                 codeText = shortcut
                                 validationError = null
-                                onSendUssd(shortcut, false)
                             },
                             enabled = !isBusy,
                             label = { Text(shortcut, style = TabularMonospace) },
                             trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable(enabled = !isBusy) { onRemoveShortcut(shortcut) }
-                                )
+                                IconButton(
+                                    onClick = { onRemoveShortcut(shortcut) },
+                                    enabled = !isBusy
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove shortcut $shortcut",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         )
                     }
@@ -565,7 +570,7 @@ internal fun UssdDialerSheet(
                 horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                 verticalArrangement = Arrangement.spacedBy(spacing.xs)
             ) {
-                listOf("2" to "Preset #1", "3" to "Preset #2", "4" to "Preset #3").forEach { (subcmd, label) ->
+                listOf("2" to "Quick Action 1", "3" to "Quick Action 2", "4" to "Quick Action 3").forEach { (subcmd, label) ->
                     FilledTonalButton(
                         onClick = { onSendPreset(subcmd) },
                         enabled = !isBusy

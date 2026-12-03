@@ -115,12 +115,6 @@ class QrCodeGeneratorTest {
         )
         assertTrue(WifiAndLanValidators.isValidSubnetMask("255.255.255.0"))
         assertFalse(WifiAndLanValidators.isValidSubnetMask("255.0.255.0"))
-
-        assertNull(WifiAndLanValidators.validatePin("1234"))
-        assertNotNull(WifiAndLanValidators.validatePin("123"))
-        assertNotNull(WifiAndLanValidators.validatePin("12a4"))
-        assertNull(WifiAndLanValidators.validatePuk("12345678"))
-        assertNotNull(WifiAndLanValidators.validatePuk("1234567"))
     }
 
     private fun assertFinderAt(matrix: List<List<Boolean>>, row0: Int, col0: Int) {

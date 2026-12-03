@@ -289,7 +289,6 @@ fun OnboardingScreen(
 @Composable
 private fun StatusFeedbackBanner(message: String) {
     val spacing = AirtelTheme.spacing
-    val colors = AirtelTheme.colors
     Surface(
         shape = AirtelTheme.shapes.tile,
         color = MaterialTheme.colorScheme.errorContainer,
@@ -303,12 +302,12 @@ private fun StatusFeedbackBanner(message: String) {
             Icon(
                 imageVector = Icons.Rounded.ErrorOutline,
                 contentDescription = null,
-                tint = colors.error
+                tint = MaterialTheme.colorScheme.onErrorContainer
             )
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.error
+                color = MaterialTheme.colorScheme.onErrorContainer
             )
         }
     }

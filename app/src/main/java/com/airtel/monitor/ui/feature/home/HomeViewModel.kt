@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 @Immutable
 data class HomeUiState(
     val routerState: RouterState? = null,
+    val onlineDeviceCount: Int = 0,
     val wifiRadios: WifiRadioConfig? = null,
     val smsUnreadCount: Int = 0,
     val speedUnit: SpeedUnitPreference = SpeedUnitPreference.MBPS,
@@ -35,7 +36,8 @@ data class HomeUiState(
     val lockSettings: LockSettings? = null,
     val lockLoading: Boolean = false,
     val lockSaving: Boolean = false,
-    val lockMessage: String? = null
+    val lockMessage: String? = null,
+    val lockAccessDenied: Boolean = false
 )
 
 class HomeViewModel(
@@ -43,15 +45,31 @@ class HomeViewModel(
 ) : ViewModel() {
 
     private val local = MutableStateFlow(LocalHomeState())
-    private var initialWifiLoaded = false
+    private var loadedWifiProfileId: String? = null
+
+    init {
+        viewModelScope.launch {
+            var lastId: String? = null
+            container.preferencesRepository.preferencesFlow.collect { prefs ->
+                val id = prefs.activeProfileId
+                if (lastId != null && lastId != id) {
+                    loadedWifiProfileId = null
+                    local.update { it.copy(lockMessage = null, lockAccessDenied = false) }
+                    ensureWifiRadiosLoaded()
+                }
+                lastId = id
+            }
+        }
+    }
 
     private val repoState = combine(
         container.statusRepository.routerState,
         container.signalRepository.lockSettings,
         container.wifiRepository.config,
-        container.statusRepository.smsUnreadCount
-    ) { routerState, lockSettings, wifiConfig, smsUnread ->
-        QuadHomeRepo(routerState, lockSettings, wifiConfig, smsUnread)
+        container.statusRepository.smsUnreadCount,
+        container.deviceRepository.devices
+    ) { routerState, lockSettings, wifiConfig, smsUnread, devices ->
+        PentaHomeRepo(routerState, lockSettings, wifiConfig, smsUnread, devices.count { it.isOnline })
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -61,6 +79,7 @@ class HomeViewModel(
     ) { repo, prefs, loc ->
         HomeUiState(
             routerState = repo.routerState,
+            onlineDeviceCount = repo.onlineDeviceCount,
             wifiRadios = repo.wifiConfig,
             smsUnreadCount = repo.smsUnread,
             speedUnit = prefs.speedUnit,
@@ -69,22 +88,27 @@ class HomeViewModel(
             lockSettings = repo.lockSettings,
             lockLoading = loc.lockLoading,
             lockSaving = loc.lockSaving,
-            lockMessage = loc.lockMessage
+            lockMessage = loc.lockMessage,
+            lockAccessDenied = loc.lockAccessDenied
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
-    private data class QuadHomeRepo(
+    private data class PentaHomeRepo(
         val routerState: RouterState?,
         val lockSettings: LockSettings?,
         val wifiConfig: WifiRadioConfig?,
-        val smsUnread: Int
+        val smsUnread: Int,
+        val onlineDeviceCount: Int
     )
 
     fun ensureWifiRadiosLoaded() {
-        if (initialWifiLoaded) return
-        initialWifiLoaded = true
+        val activeId = container.preferencesRepository.preferencesFlow.value.activeProfileId
+        if (loadedWifiProfileId == activeId && container.wifiRepository.config.value != null) return
         viewModelScope.launch(Dispatchers.IO) {
-            container.wifiRepository.loadWifiRadios()
+            val res = container.wifiRepository.loadWifiRadios()
+            if (res is RouterResult.Ok) {
+                loadedWifiProfileId = activeId
+            }
         }
     }
 
@@ -148,7 +172,12 @@ class HomeViewModel(
             local.update {
                 it.copy(
                     lockLoading = false,
-                    lockMessage = if (res is RouterResult.Ok) it.lockMessage else "Could not read lock settings from the router"
+                    lockAccessDenied = res is RouterResult.LimitedAccess,
+                    lockMessage = when (res) {
+                        is RouterResult.Ok -> it.lockMessage
+                        is RouterResult.LimitedAccess -> "This router login can't read or change band and cell locks"
+                        else -> "Could not read lock settings from the router"
+                    }
                 )
             }
         }
@@ -190,7 +219,8 @@ class HomeViewModel(
         val showLockEditor: Boolean = false,
         val lockLoading: Boolean = false,
         val lockSaving: Boolean = false,
-        val lockMessage: String? = null
+        val lockMessage: String? = null,
+        val lockAccessDenied: Boolean = false
     )
 
     companion object {

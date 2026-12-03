@@ -37,7 +37,8 @@ data class DataUsageUiState(
     val showQuotaSheet: Boolean = false,
     val showCalibrateSheet: Boolean = false,
     val showClearRouterConfirm: Boolean = false,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val statusIsError: Boolean = false
 )
 
 class DataUsageViewModel internal constructor(
@@ -79,7 +80,8 @@ class DataUsageViewModel internal constructor(
             showQuotaSheet = loc.showQuotaSheet,
             showCalibrateSheet = loc.showCalibrateSheet,
             showClearRouterConfirm = loc.showClearRouterConfirm,
-            statusMessage = loc.statusMessage
+            statusMessage = loc.statusMessage,
+            statusIsError = loc.statusIsError
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataUsageUiState())
 
@@ -97,7 +99,8 @@ class DataUsageViewModel internal constructor(
             local.update {
                 it.copy(
                     isLoading = false,
-                    statusMessage = if (res is RouterResult.Ok) it.statusMessage else "Error: ${res.errorMessage()}"
+                    statusMessage = if (res is RouterResult.Ok) it.statusMessage else res.errorMessage(),
+                    statusIsError = if (res is RouterResult.Ok) it.statusIsError else true
                 )
             }
         }
@@ -113,21 +116,21 @@ class DataUsageViewModel internal constructor(
     }
 
     fun openQuotaSheet() {
-        local.update { it.copy(showQuotaSheet = true, statusMessage = null) }
+        local.update { it.copy(showQuotaSheet = true, statusMessage = null, statusIsError = false) }
         if (mobileRepository?.trafficSettings?.value == null) {
             loadTrafficLimit()
         }
     }
 
     fun openCalibrateSheet() {
-        local.update { it.copy(showCalibrateSheet = true, showClearRouterConfirm = false, statusMessage = null) }
+        local.update { it.copy(showCalibrateSheet = true, showClearRouterConfirm = false, statusMessage = null, statusIsError = false) }
         if (mobileRepository?.trafficSettings?.value == null) {
             loadTrafficLimit()
         }
     }
 
     fun openClearRouterConfirm() {
-        local.update { it.copy(showClearRouterConfirm = true, showCalibrateSheet = false, statusMessage = null) }
+        local.update { it.copy(showClearRouterConfirm = true, showCalibrateSheet = false, statusMessage = null, statusIsError = false) }
     }
 
     fun dismissSheets() {
@@ -142,17 +145,17 @@ class DataUsageViewModel internal constructor(
     ) {
         val repo = mobileRepository ?: return
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isSaving = true, statusMessage = null) }
+            local.update { it.copy(isSaving = true, statusMessage = null, statusIsError = false) }
             when (val res = repo.saveTrafficLimit(limitEnabled, limitSize, unitCode, startDate)) {
                 is RouterResult.Ok -> {
                     val msg = "Monthly quota settings saved"
-                    local.update { it.copy(isSaving = false, showQuotaSheet = false, statusMessage = msg) }
+                    local.update { it.copy(isSaving = false, showQuotaSheet = false, statusMessage = msg, statusIsError = false) }
                     emitStatusMessage(msg)
                     triggerRefresh(true)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isSaving = false, statusMessage = "Error: $err") }
+                    local.update { it.copy(isSaving = false, statusMessage = err, statusIsError = true) }
                 }
             }
         }
@@ -161,17 +164,17 @@ class DataUsageViewModel internal constructor(
     fun calibrateTrafficStatistics(targetUsedMb: Double) {
         val repo = mobileRepository ?: return
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isSaving = true, statusMessage = null) }
+            local.update { it.copy(isSaving = true, statusMessage = null, statusIsError = false) }
             when (val res = repo.calibrateTrafficStatistics(targetUsedMb)) {
                 is RouterResult.Ok -> {
                     val msg = "Router monthly usage counter calibrated"
-                    local.update { it.copy(isSaving = false, showCalibrateSheet = false, statusMessage = msg) }
+                    local.update { it.copy(isSaving = false, showCalibrateSheet = false, statusMessage = msg, statusIsError = false) }
                     emitStatusMessage(msg)
                     triggerRefresh(true)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isSaving = false, statusMessage = "Error: $err") }
+                    local.update { it.copy(isSaving = false, statusMessage = err, statusIsError = true) }
                 }
             }
         }
@@ -180,17 +183,17 @@ class DataUsageViewModel internal constructor(
     fun clearRouterTrafficStatistics() {
         val repo = mobileRepository ?: return
         viewModelScope.launch(ioDispatcher) {
-            local.update { it.copy(isSaving = true, statusMessage = null) }
+            local.update { it.copy(isSaving = true, statusMessage = null, statusIsError = false) }
             when (val res = repo.clearTrafficStatistics()) {
                 is RouterResult.Ok -> {
                     val msg = "Router monthly statistics cleared"
-                    local.update { it.copy(isSaving = false, showClearRouterConfirm = false, statusMessage = msg) }
+                    local.update { it.copy(isSaving = false, showClearRouterConfirm = false, statusMessage = msg, statusIsError = false) }
                     emitStatusMessage(msg)
                     triggerRefresh(true)
                 }
                 else -> {
                     val err = (res as? RouterResult.LimitedAccess)?.message ?: res.errorMessage()
-                    local.update { it.copy(isSaving = false, showClearRouterConfirm = false, statusMessage = "Error: $err") }
+                    local.update { it.copy(isSaving = false, showClearRouterConfirm = false, statusMessage = err, statusIsError = true) }
                 }
             }
         }
@@ -202,7 +205,8 @@ class DataUsageViewModel internal constructor(
         val showQuotaSheet: Boolean = false,
         val showCalibrateSheet: Boolean = false,
         val showClearRouterConfirm: Boolean = false,
-        val statusMessage: String? = null
+        val statusMessage: String? = null,
+        val statusIsError: Boolean = false
     )
 
     companion object {

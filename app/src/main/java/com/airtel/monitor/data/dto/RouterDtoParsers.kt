@@ -15,6 +15,9 @@ import com.airtel.monitor.data.model.NrLockCell
 import com.airtel.monitor.data.model.WifiRadioConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import kotlin.math.max
 import kotlin.math.min
 
@@ -184,7 +187,7 @@ fun parseCellularMetrics(
         sinr5g = pick(net205.optString("SINR_5G"), routerInfo133.optString("SINR_5G"), latestChart.optString("sinr_5g")),
         rsrp4g = pick(net205.optString("RSRP"), routerInfo133.optString("RSRP"), latestChart.optString("rsrp_4g"), dash.optString("RSRP")),
         sinr4g = pick(net205.optString("SINR"), routerInfo133.optString("SINR"), latestChart.optString("sinr_4g")),
-        operator = pick(net205.optString("network_operator"), dash.optString("network_operator"), "Airtel"),
+        operator = pick(net205.optString("network_operator"), dash.optString("network_operator"), "--"),
         boardType = sysStatus.optString("board_type", "").ifEmpty { "ZLT X17M" },
         iduType = sysStatus.optString("idu_dev_type", "").ifEmpty { "ZLT W304VA PRO" },
         nrCqi = pick(net205.optString("CQI_5G"), latestChart.optString("nr_cqi")),
@@ -202,7 +205,8 @@ fun parseDevices(
     dash: JSONObject,
     wifi5g: JSONObject,
     wifi24g: JSONObject,
-    aliasLookup: AliasLookup
+    aliasLookup: AliasLookup,
+    routerHost: String = ""
 ): List<DeviceItem> {
     val dhcpArray = dhcp.optJSONArray("dhcp_list_info")
         ?: dash.optJSONArray("dhcp_list_info")
@@ -236,7 +240,8 @@ fun parseDevices(
         val mac = d.optString("mac", "").lowercase().trim()
         val ip = d.optString("ip", "").trim()
         val rawHost = d.optString("hostname", "").trim()
-        val hostname = if (rawHost.isEmpty() || rawHost.equals("null", ignoreCase = true)) {
+        // The X17U reports "*" for clients that sent no DHCP hostname.
+        val hostname = if (rawHost.isEmpty() || rawHost == "*" || rawHost.equals("null", ignoreCase = true)) {
             "Unknown Device"
         } else {
             rawHost
@@ -262,7 +267,8 @@ fun parseDevices(
 
         val customAlias = aliasLookup.getAlias(mac, aliasLookup.getAlias(ip, hostname))
         val devType = inferDeviceType("$hostname $customAlias")
-        val isRouter = ip in listOf("192.168.1.1", "192.168.1.2") || hostname.lowercase().contains("zlt")
+        val isRouter = (routerHost.isNotEmpty() && ip == routerHost) ||
+            ip in listOf("192.168.1.1", "192.168.1.2") || hostname.lowercase().contains("zlt")
 
         devices.add(
             DeviceItem(
@@ -319,12 +325,20 @@ fun inferDeviceType(name: String): DeviceType {
 fun decodeBase64Utf8(raw: String): String {
     val clean = raw.filterNot { it.isWhitespace() }
     if (clean.isEmpty()) return ""
+    if (clean.length % 4 != 0) return raw
     return try {
         val out = ArrayList<Byte>((clean.length * 3) / 4)
         var buffer = 0
         var bits = 0
-        for (ch in clean) {
-            if (ch == '=') break
+        var seenPad = false
+        for (i in clean.indices) {
+            val ch = clean[i]
+            if (ch == '=') {
+                seenPad = true
+                if (i < clean.length - 2) return raw
+                continue
+            }
+            if (seenPad) return raw
             val value = when (ch) {
                 in 'A'..'Z' -> ch - 'A'
                 in 'a'..'z' -> ch - 'a' + 26
@@ -340,7 +354,15 @@ fun decodeBase64Utf8(raw: String): String {
                 out.add(((buffer shr bits) and 0xFF).toByte())
             }
         }
-        String(out.toByteArray(), Charsets.UTF_8)
+        val padCount = clean.count { it == '=' }
+        if (padCount == 1 && (buffer and 0x03) != 0) return raw
+        if (padCount == 2 && (buffer and 0x0F) != 0) return raw
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        decoder.decode(ByteBuffer.wrap(out.toByteArray())).toString()
+    } catch (_: CharacterCodingException) {
+        raw
     } catch (_: Exception) {
         raw
     }

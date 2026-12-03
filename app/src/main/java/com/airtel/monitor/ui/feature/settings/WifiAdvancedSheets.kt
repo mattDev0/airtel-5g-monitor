@@ -10,25 +10,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Password
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -37,7 +28,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -59,19 +49,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.airtel.monitor.R
-import com.airtel.monitor.core.util.Phase71Validators
-import com.airtel.monitor.core.util.WifiAndLanValidators
-import com.airtel.monitor.data.model.GuestWifiBandConfig
-import com.airtel.monitor.data.model.GuestWifiSnapshot
 import com.airtel.monitor.data.model.RouterFeatureFlags
+import com.airtel.monitor.data.model.RouterModel
 import com.airtel.monitor.data.model.WifiAdvancedBandConfig
 import com.airtel.monitor.data.model.WifiPower411Config
-import com.airtel.monitor.data.model.WifiScheduleConfig
-import com.airtel.monitor.data.model.WpsSnapshot
 import com.airtel.monitor.data.repository.WifiRepository.WifiBand
 import com.airtel.monitor.ui.designsystem.ConfirmSheet
 import com.airtel.monitor.ui.designsystem.ConfirmTier
@@ -79,198 +62,6 @@ import com.airtel.monitor.ui.designsystem.SectionCard
 import com.airtel.monitor.ui.designsystem.SettingSwitchRow
 import com.airtel.monitor.ui.designsystem.SettingValueRow
 import com.airtel.monitor.ui.theme.AirtelTheme
-import com.airtel.monitor.ui.theme.TabularMonospace
-import java.util.Locale
-
-@Composable
-fun GuestWifiSheet(
-    snapshot: GuestWifiSnapshot,
-    featureFlags: RouterFeatureFlags,
-    isLoading: Boolean,
-    isSaving: Boolean,
-    errorMessage: String?,
-    onRefresh: () -> Unit,
-    onSave: (WifiBand, GuestWifiBandConfig) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val spacing = AirtelTheme.spacing
-    val colors = AirtelTheme.colors
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-    )
-
-    val bands = remember(featureFlags) {
-        buildList {
-            if (featureFlags.guestWifi24gAvailable) add(WifiBand.BAND_24G)
-            if (featureFlags.guestWifi5gAvailable) add(WifiBand.BAND_5G)
-        }
-    }
-    var bandIdx by remember(bands) { mutableIntStateOf(0) }
-    val activeBand = bands.getOrElse(bandIdx) { WifiBand.BAND_24G }
-    val currentConfig = if (activeBand == WifiBand.BAND_24G) snapshot.band24g else snapshot.band5g
-
-    var wifiOpen by remember(activeBand, currentConfig.wifiOpen) { mutableStateOf(currentConfig.wifiOpen) }
-    var visibleBroadcast by remember(activeBand, currentConfig.visibleBroadcast) {
-        mutableStateOf(currentConfig.visibleBroadcast)
-    }
-    var ssidInput by remember(activeBand, currentConfig.ssid) { mutableStateOf(currentConfig.ssid) }
-    var keyInput by remember(activeBand, currentConfig.key) { mutableStateOf(currentConfig.key) }
-    var authInput by remember(activeBand, currentConfig.authenticationType) {
-        mutableStateOf(currentConfig.authenticationType)
-    }
-    var pwdVisible by remember { mutableStateOf(false) }
-    var showConfirm by remember { mutableStateOf(false) }
-
-    val ssidErr = if (!wifiOpen) null else WifiAndLanValidators.validateSsid(ssidInput)
-    val sameErr = if (wifiOpen && ssidInput in currentConfig.forbiddenSameSsids) {
-        "Guest SSID cannot match primary Wi-Fi SSID"
-    } else null
-    val keyErr = if (!wifiOpen) null else WifiAndLanValidators.validateWifiPassword(keyInput, authInput)
-    val canSave = !isSaving && !isLoading && (!wifiOpen || (currentConfig.mainWifiOpen && ssidErr == null && sameErr == null && keyErr == null))
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AirtelTheme.shapes.sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.xl, vertical = spacing.sm)
-                .padding(bottom = spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
-        ) {
-            WifiSheetHeader(
-                icon = Icons.Rounded.Wifi,
-                title = stringResource(R.string.settings_wifi_guest_title),
-                subtitle = stringResource(R.string.settings_wifi_guest_subtitle),
-                isBusy = isLoading || isSaving,
-                onRefresh = onRefresh
-            )
-
-            if (bands.size > 1) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    bands.forEachIndexed { idx, band ->
-                        SegmentedButton(
-                            selected = bandIdx == idx,
-                            onClick = { bandIdx = idx },
-                            shape = SegmentedButtonDefaults.itemShape(idx, bands.size)
-                        ) {
-                            Text(band.label)
-                        }
-                    }
-                }
-            }
-
-            if (!currentConfig.mainWifiOpen) {
-                SectionCard {
-                    Text(
-                        text = stringResource(R.string.settings_wifi_guest_main_off, activeBand.label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.warning
-                    )
-                }
-            }
-
-            SectionCard {
-                SettingSwitchRow(
-                    title = stringResource(R.string.settings_wifi_guest_enable),
-                    checked = wifiOpen,
-                    enabled = !isSaving && currentConfig.mainWifiOpen,
-                    onCheckedChange = { wifiOpen = it }
-                )
-                SettingSwitchRow(
-                    title = stringResource(R.string.settings_wifi_broadcast_label),
-                    subtitle = stringResource(R.string.settings_wifi_broadcast_desc),
-                    checked = visibleBroadcast,
-                    enabled = !isSaving && wifiOpen,
-                    onCheckedChange = { visibleBroadcast = it }
-                )
-                OutlinedTextField(
-                    value = ssidInput,
-                    onValueChange = { ssidInput = it },
-                    label = { Text(stringResource(R.string.settings_wifi_ssid_label)) },
-                    singleLine = true,
-                    enabled = !isSaving && wifiOpen,
-                    isError = ssidErr != null || sameErr != null,
-                    supportingText = (sameErr ?: ssidErr)?.let { msg -> { Text(msg) } },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val authOptions = listOf("2" to "WPA2", "3" to "WPA/WPA2", "4" to "WPA2/WPA3", "0" to "Open")
-                    authOptions.forEachIndexed { idx, (code, label) ->
-                        SegmentedButton(
-                            selected = authInput == code,
-                            enabled = !isSaving && wifiOpen,
-                            onClick = { authInput = code },
-                            shape = SegmentedButtonDefaults.itemShape(idx, authOptions.size)
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-                if (authInput != "0") {
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        label = { Text(stringResource(R.string.settings_wifi_password_label)) },
-                        singleLine = true,
-                        enabled = !isSaving && wifiOpen,
-                        isError = keyErr != null,
-                        supportingText = keyErr?.let { msg -> { Text(msg) } },
-                        visualTransformation = if (pwdVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { pwdVisible = !pwdVisible }) {
-                                Icon(
-                                    imageVector = if (pwdVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = stringResource(R.string.cd_toggle_password)
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            if (!errorMessage.isNullOrBlank()) {
-                Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-
-            SheetActionRow(
-                canSave = canSave,
-                onDismiss = onDismiss,
-                onSave = { showConfirm = true }
-            )
-        }
-    }
-
-    if (showConfirm) {
-        ConfirmSheet(
-            title = stringResource(R.string.settings_wifi_save_title),
-            impactMessage = stringResource(R.string.settings_wifi_save_impact),
-            confirmLabel = stringResource(R.string.action_save),
-            tier = ConfirmTier.CONNECTIVITY,
-            onConfirm = {
-                showConfirm = false
-                onSave(
-                    activeBand,
-                    currentConfig.copy(
-                        wifiOpen = wifiOpen,
-                        visibleBroadcast = visibleBroadcast,
-                        ssid = ssidInput,
-                        key = keyInput,
-                        authenticationType = authInput
-                    )
-                )
-            },
-            onDismiss = { showConfirm = false }
-        )
-    }
-}
 
 @Composable
 fun WifiAdvancedSheet(
@@ -278,6 +69,7 @@ fun WifiAdvancedSheet(
     adv5g: WifiAdvancedBandConfig?,
     power411: WifiPower411Config?,
     featureFlags: RouterFeatureFlags,
+    routerModel: RouterModel = RouterModel.UNKNOWN,
     isLoading: Boolean,
     isSaving: Boolean,
     errorMessage: String?,
@@ -402,10 +194,10 @@ fun WifiAdvancedSheet(
 
             SectionCard {
                 SettingValueRow(
-                    label = "Country / Work Mode",
+                    label = "Country / Standard",
                     value = listOfNotNull(
                         cfg.countryCode.takeIf { it.isNotBlank() },
-                        cfg.wifiWorkMode.takeIf { it.isNotBlank() }?.let { "Mode $it" }
+                        wifiWorkModeLabel(activeBand, cfg.wifiWorkMode, routerModel)
                     ).joinToString(" · ").ifBlank { "--" }
                 )
 
@@ -421,7 +213,7 @@ fun WifiAdvancedSheet(
                         add("0" to "20 MHz")
                         add("1" to "40 MHz")
                         add("3" to "80 MHz")
-                        if (dfsInput) add("4" to "160 MHz")
+                        if (dfsInput && routerModel.supports160Mhz5g) add("4" to "160 MHz")
                     }
                 }
                 FlowRow(
@@ -511,7 +303,7 @@ fun WifiAdvancedSheet(
                         value = connectInput,
                         onValueChange = { connectInput = it },
                         label = { Text(stringResource(R.string.settings_wifi_adv_connect_rssi)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                         singleLine = true,
                         enabled = !cfg.clientStaReadOnly && !isSaving,
                         modifier = Modifier.weight(1f)
@@ -520,7 +312,7 @@ fun WifiAdvancedSheet(
                         value = kickInput,
                         onValueChange = { kickInput = it },
                         label = { Text(stringResource(R.string.settings_wifi_adv_kick_rssi)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                         singleLine = true,
                         enabled = !cfg.clientStaReadOnly && !isSaving,
                         modifier = Modifier.weight(1f)
@@ -598,264 +390,56 @@ fun WifiAdvancedSheet(
     }
 }
 
-@Composable
-fun WpsSheet(
-    snapshot: WpsSnapshot,
-    randomPin: String?,
-    secondsLeft: Int,
-    pairedSuccess: Boolean,
-    isLoading: Boolean,
-    isSaving: Boolean,
-    errorMessage: String?,
-    onRefresh: () -> Unit,
-    onSetWpsEnabled: (WifiBand, Boolean) -> Unit,
-    onPushButton: (WifiBand) -> Unit,
-    onSubmitPin: (WifiBand, String) -> Unit,
-    onGenerateRandomPin: (WifiBand) -> Unit,
-    onStopRandomPin: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val spacing = AirtelTheme.spacing
-    val colors = AirtelTheme.colors
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-    )
-
-    var bandIdx by remember { mutableIntStateOf(0) }
-    val activeBand = if (bandIdx == 0) WifiBand.BAND_24G else WifiBand.BAND_5G
-    val bandState = if (activeBand == WifiBand.BAND_24G) snapshot.band24g else snapshot.band5g
-    var enrolleePin by remember { mutableStateOf("") }
-    val pinErr = if (enrolleePin.isBlank()) null else Phase71Validators.validateWpsPin(enrolleePin)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AirtelTheme.shapes.sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.xl, vertical = spacing.sm)
-                .padding(bottom = spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
-        ) {
-            WifiSheetHeader(
-                icon = Icons.Rounded.QrCode2,
-                title = stringResource(R.string.settings_wifi_wps_title),
-                subtitle = stringResource(R.string.settings_wifi_wps_subtitle),
-                isBusy = isLoading || isSaving,
-                onRefresh = onRefresh
-            )
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                listOf(WifiBand.BAND_24G, WifiBand.BAND_5G).forEachIndexed { idx, band ->
-                    SegmentedButton(
-                        selected = bandIdx == idx,
-                        onClick = { bandIdx = idx },
-                        shape = SegmentedButtonDefaults.itemShape(idx, 2)
-                    ) {
-                        Text(band.label)
-                    }
-                }
+internal fun wifiWorkModeLabel(
+    band: WifiBand,
+    raw: String,
+    model: RouterModel = RouterModel.UNKNOWN
+): String? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    if (clean.contains("802.11", ignoreCase = true)) return clean
+    if (model == RouterModel.X17U) {
+        return if (band == WifiBand.BAND_24G) {
+            when (clean) {
+                "0" -> "802.11b/g"
+                "1" -> "802.11b"
+                "4" -> "802.11g"
+                "6" -> "802.11b/g/n"
+                "9" -> "802.11b/g/n"
+                "16" -> "802.11g/n/ax"
+                else -> "Standard $clean"
             }
-
-            SectionCard {
-                SettingSwitchRow(
-                    title = stringResource(R.string.settings_wifi_wps_enable_band, activeBand.label),
-                    checked = bandState.enabled,
-                    enabled = !isSaving && (bandState.eligibleForWps || bandState.enabled),
-                    onCheckedChange = { onSetWpsEnabled(activeBand, it) }
-                )
-                if (!bandState.eligibleForWps) {
-                    Text(
-                        text = stringResource(R.string.settings_wifi_wps_ineligible, activeBand.label),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.warning
-                    )
-                }
-            }
-
-            SectionCard {
-                Button(
-                    onClick = { onPushButton(activeBand) },
-                    enabled = bandState.enabled && !isSaving,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.settings_wifi_wps_pbc))
-                }
-
-                OutlinedTextField(
-                    value = enrolleePin,
-                    onValueChange = { enrolleePin = it.filter { ch -> ch in '0'..'9' }.take(8) },
-                    label = { Text(stringResource(R.string.settings_wifi_wps_pin_label)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    enabled = bandState.enabled && !isSaving,
-                    isError = pinErr != null,
-                    supportingText = pinErr?.let { msg -> { Text(msg) } },
-                    leadingIcon = { Icon(Icons.Rounded.Password, contentDescription = null) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = { onSubmitPin(activeBand, enrolleePin) },
-                    enabled = bandState.enabled && enrolleePin.length == 8 && pinErr == null && !isSaving,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(R.string.settings_wifi_wps_pin_connect))
-                }
-
-                if (!randomPin.isNullOrBlank()) {
-                    Text(
-                        text = stringResource(R.string.settings_wifi_wps_random_active_fmt, randomPin, secondsLeft),
-                        style = MaterialTheme.typography.titleSmall.merge(TabularMonospace),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    TextButton(onClick = onStopRandomPin, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.settings_wifi_wps_stop_poll))
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = { onGenerateRandomPin(activeBand) },
-                        enabled = bandState.enabled && !isSaving,
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(spacing.xs))
-                        Text(stringResource(R.string.settings_wifi_wps_random_pin))
-                    }
-                }
-
-                if (pairedSuccess) {
-                    Text(
-                        text = stringResource(R.string.settings_wifi_wps_paired_success),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.success
-                    )
-                }
-            }
-
-            if (!errorMessage.isNullOrBlank()) {
-                Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.action_cancel))
+        } else {
+            when (clean) {
+                "2" -> "802.11a"
+                "8" -> "802.11a/n"
+                "14" -> "802.11a/n/ac"
+                "15" -> "802.11n/ac"
+                "17" -> "802.11n/ac/ax"
+                "18" -> "802.11a/n/ac/ax"
+                else -> "Standard $clean"
             }
         }
     }
-}
-
-@Composable
-fun WifiScheduleSheet(
-    config: WifiScheduleConfig,
-    isLoading: Boolean,
-    isSaving: Boolean,
-    errorMessage: String?,
-    onRefresh: () -> Unit,
-    onSave: (WifiScheduleConfig) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val spacing = AirtelTheme.spacing
-    val colors = AirtelTheme.colors
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-    )
-
-    var enabledInput by remember(config.enabled) { mutableStateOf(config.enabled) }
-    var onTimeText by remember(config.onHour, config.onMinute) {
-        mutableStateOf(String.format(Locale.US, "%02d:%02d", config.onHour, config.onMinute))
-    }
-    var offTimeText by remember(config.offHour, config.offMinute) {
-        mutableStateOf(String.format(Locale.US, "%02d:%02d", config.offHour, config.offMinute))
-    }
-    val hhmmRegex = Regex("""^([01]?\d|2[0-3]):([0-5]?\d)$""")
-    val onMatch = hhmmRegex.matchEntire(onTimeText.trim())
-    val offMatch = hhmmRegex.matchEntire(offTimeText.trim())
-    val formatErr = if (!enabledInput) null else when {
-        onMatch == null -> "Turn ON time must use HH:mm (24h)"
-        offMatch == null -> "Turn OFF time must use HH:mm (24h)"
-        else -> null
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AirtelTheme.shapes.sheet,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.xl, vertical = spacing.sm)
-                .padding(bottom = spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
-        ) {
-            WifiSheetHeader(
-                icon = Icons.Rounded.Schedule,
-                title = stringResource(R.string.settings_wifi_schedule_title),
-                subtitle = stringResource(R.string.settings_wifi_schedule_subtitle),
-                isBusy = isLoading || isSaving,
-                onRefresh = onRefresh
-            )
-
-            SectionCard {
-                SettingSwitchRow(
-                    title = stringResource(R.string.settings_wifi_schedule_enable),
-                    checked = enabledInput,
-                    enabled = !isSaving,
-                    onCheckedChange = { enabledInput = it }
-                )
-                OutlinedTextField(
-                    value = onTimeText,
-                    onValueChange = { onTimeText = it },
-                    label = { Text(stringResource(R.string.settings_wifi_schedule_on_time)) },
-                    placeholder = { Text("08:00") },
-                    singleLine = true,
-                    enabled = enabledInput && !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = offTimeText,
-                    onValueChange = { offTimeText = it },
-                    label = { Text(stringResource(R.string.settings_wifi_schedule_off_time)) },
-                    placeholder = { Text("23:00") },
-                    singleLine = true,
-                    enabled = enabledInput && !isSaving,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            val shownErr = formatErr ?: errorMessage
-            if (!shownErr.isNullOrBlank()) {
-                Text(shownErr, style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-
-            SheetActionRow(
-                canSave = formatErr == null && !isSaving && !isLoading,
-                onDismiss = onDismiss,
-                onSave = {
-                    onSave(
-                        WifiScheduleConfig(
-                            enabled = enabledInput,
-                            onHour = onMatch?.groupValues?.get(1)?.toIntOrNull() ?: config.onHour,
-                            onMinute = onMatch?.groupValues?.get(2)?.toIntOrNull() ?: config.onMinute,
-                            offHour = offMatch?.groupValues?.get(1)?.toIntOrNull() ?: config.offHour,
-                            offMinute = offMatch?.groupValues?.get(2)?.toIntOrNull() ?: config.offMinute
-                        )
-                    )
-                }
-            )
+    return if (band == WifiBand.BAND_24G) {
+        when (clean) {
+            "0" -> "802.11b/g"
+            "1" -> "802.11b"
+            "4" -> "802.11g"
+            "6" -> "802.11n"
+            "9" -> "802.11b/g/n"
+            "16" -> "802.11b/g/n/ax"
+            else -> "Standard $clean"
+        }
+    } else {
+        when (clean) {
+            "2" -> "802.11a"
+            "8" -> "802.11a/n"
+            "14" -> "802.11a/n/ac"
+            "15" -> "802.11n/ac"
+            "17" -> "802.11a/n/ac/ax"
+            "18" -> "802.11a/n/ac/ax"
+            else -> "Standard $clean"
         }
     }
 }

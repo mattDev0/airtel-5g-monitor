@@ -156,7 +156,8 @@ fun parseMonthlyUsage(
     dash: JSONObject,
     traffic337: JSONObject,
     todayDayOfMonth: Int? = null,
-    daysInMonth: Int? = null
+    daysInMonth: Int? = null,
+    swapMonthlyDirections: Boolean = true
 ): MonthlyUsageSummary {
     val flowDl = net205.optString("flow_dl", "").trim().toDoubleOrNull()
         ?: dash.optString("flow_dl", "").trim().toDoubleOrNull()
@@ -169,8 +170,11 @@ fun parseMonthlyUsage(
     // - flow_dl 7219.79 -> 12477.71 (+5258 MB) matched ul_mon_flow 159198.86 -> 164510.30 (+5311 MB)
     // - flow_ul  220.92 ->   488.25 ( +267 MB) matched dl_mon_flow  15172.53 ->  15442.53 ( +270 MB)
     // with dl_mon_flow + ul_mon_flow == mon_total_flow. Map download = ul_mon_flow and upload = dl_mon_flow.
-    val dlMon = traffic337.optString("ul_mon_flow", "").trim().toDoubleOrNull()
-    val ulMon = traffic337.optString("dl_mon_flow", "").trim().toDoubleOrNull()
+    // Only the X17M is verified to swap them; other models (X20) are read as labelled.
+    val dlKey = if (swapMonthlyDirections) "ul_mon_flow" else "dl_mon_flow"
+    val ulKey = if (swapMonthlyDirections) "dl_mon_flow" else "ul_mon_flow"
+    val dlMon = traffic337.optString(dlKey, "").trim().toDoubleOrNull()
+    val ulMon = traffic337.optString(ulKey, "").trim().toDoubleOrNull()
     val totalFromStatus = net205.optString("mon_total_flow", "").trim().toDoubleOrNull()
         ?: dash.optString("mon_total_flow", "").trim().toDoubleOrNull()
         ?: traffic337.optString("mon_download_flow", "").trim().toDoubleOrNull()

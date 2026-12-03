@@ -21,14 +21,22 @@ object GatewayDetector {
     fun detect(context: Context): WifiGatewayInfo {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return WifiGatewayInfo(isWifiConnected = false, gatewayIp = null)
-        val activeNetwork = cm.activeNetwork ?: return WifiGatewayInfo(isWifiConnected = false, gatewayIp = null)
-        val caps = cm.getNetworkCapabilities(activeNetwork)
-            ?: return WifiGatewayInfo(isWifiConnected = false, gatewayIp = null)
-        val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-        if (!isWifi) {
-            return WifiGatewayInfo(isWifiConnected = false, gatewayIp = null)
+
+        // Prefer the underlying non-VPN Wi-Fi network so active VPN tunnels don't hide wlan0's gateway.
+        @Suppress("DEPRECATION")
+        val nonVpnWifi = cm.allNetworks.firstOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
-        val linkProps = cm.getLinkProperties(activeNetwork)
+        val activeNetwork = cm.activeNetwork
+        val activeCaps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val wifiNetwork = nonVpnWifi ?: activeNetwork?.takeIf {
+            activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } ?: return WifiGatewayInfo(isWifiConnected = false, gatewayIp = null)
+
+        val linkProps = cm.getLinkProperties(wifiNetwork)
             ?: return WifiGatewayInfo(isWifiConnected = true, gatewayIp = null)
         val routeGateways = linkProps.routes
             .filter { it.isDefaultRoute }
@@ -64,6 +72,10 @@ object GatewayDetector {
     ): Boolean {
         if (!wifiConnected) return false
         val cleanHost = configuredHost.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .substringBefore(':')
         if (gatewayIp.isNullOrBlank() || cleanHost.isEmpty()) return true
         if (gatewayIp == cleanHost) return true
         val gwPrefix = ipv4Prefix24(gatewayIp)

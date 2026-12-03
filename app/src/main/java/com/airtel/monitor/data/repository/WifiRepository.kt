@@ -1,24 +1,19 @@
 package com.airtel.monitor.data.repository
 
+import com.airtel.monitor.data.model.RouterModel
 import com.airtel.monitor.core.network.RouterResult
 import com.airtel.monitor.core.network.RouterSession
 import com.airtel.monitor.core.network.SettingsWriter
 import com.airtel.monitor.core.network.WriteSpec
-import com.airtel.monitor.core.util.Phase71Validators
 import com.airtel.monitor.core.util.WifiAndLanValidators
 import com.airtel.monitor.data.dto.decodeBase64Utf8
 import com.airtel.monitor.data.dto.encodeBase64Utf8
 import com.airtel.monitor.data.dto.parseWifiRadioConfig
-import com.airtel.monitor.data.model.GuestWifiBandConfig
-import com.airtel.monitor.data.model.GuestWifiSnapshot
 import com.airtel.monitor.data.model.WifiAdvancedBandConfig
 import com.airtel.monitor.data.model.WifiBandDetail
 import com.airtel.monitor.data.model.WifiBandDetails
 import com.airtel.monitor.data.model.WifiPower411Config
 import com.airtel.monitor.data.model.WifiRadioConfig
-import com.airtel.monitor.data.model.WifiScheduleConfig
-import com.airtel.monitor.data.model.WpsBandStatus
-import com.airtel.monitor.data.model.WpsSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +21,8 @@ import org.json.JSONObject
 
 class WifiRepository(
     private val session: RouterSession,
-    private val writer: SettingsWriter
+    private val writer: SettingsWriter,
+    private val routerModel: () -> RouterModel = { RouterModel.UNKNOWN }
 ) {
     enum class WifiBand(val cmd: Int, val label: String) {
         BAND_24G(2, "2.4 GHz"),
@@ -39,9 +35,6 @@ class WifiRepository(
     private val _bandDetails = MutableStateFlow<WifiBandDetails?>(null)
     val bandDetails: StateFlow<WifiBandDetails?> = _bandDetails.asStateFlow()
 
-    private val _guestWifi = MutableStateFlow(GuestWifiSnapshot())
-    val guestWifi: StateFlow<GuestWifiSnapshot> = _guestWifi.asStateFlow()
-
     private val _adv24g = MutableStateFlow<WifiAdvancedBandConfig?>(null)
     val adv24g: StateFlow<WifiAdvancedBandConfig?> = _adv24g.asStateFlow()
 
@@ -51,14 +44,18 @@ class WifiRepository(
     private val _power411 = MutableStateFlow<WifiPower411Config?>(null)
     val power411: StateFlow<WifiPower411Config?> = _power411.asStateFlow()
 
-    private val _wps = MutableStateFlow(WpsSnapshot())
-    val wps: StateFlow<WpsSnapshot> = _wps.asStateFlow()
-
-    private val _schedule = MutableStateFlow<WifiScheduleConfig?>(null)
-    val schedule: StateFlow<WifiScheduleConfig?> = _schedule.asStateFlow()
-
     private var cachedForbiddenSsids: List<String> = emptyList()
     private var cachedForbiddenKeys: List<String> = emptyList()
+
+    fun reset() {
+        _config.value = null
+        _bandDetails.value = null
+        _adv24g.value = null
+        _adv5g.value = null
+        _power411.value = null
+        cachedForbiddenSsids = emptyList()
+        cachedForbiddenKeys = emptyList()
+    }
 
     fun loadWifiRadios(): RouterResult<WifiRadioConfig> {
         val res24 = session.execute(2, extra = mapOf("subcmd" to 0))
@@ -91,6 +88,13 @@ class WifiRepository(
     suspend fun setWifi5g(enabled: Boolean): RouterResult<String> = setWifiBand(WifiBand.BAND_5G, enabled)
 
     private suspend fun setWifiBand(band: WifiBand, enabled: Boolean): RouterResult<String> {
+        when (val ready = preflightWifiReady()) {
+            is RouterResult.Ok -> Unit
+            is RouterResult.NotLoggedIn -> return ready
+            is RouterResult.LimitedAccess -> return ready
+            is RouterResult.Unreachable -> return ready
+            is RouterResult.BadResponse -> return ready
+        }
         val other = if (band == WifiBand.BAND_24G) WifiBand.BAND_5G else WifiBand.BAND_24G
         val state = if (enabled) "on" else "off"
 
@@ -102,6 +106,12 @@ class WifiRepository(
             is RouterResult.LimitedAccess -> return currentRes
             is RouterResult.Unreachable -> return currentRes
             is RouterResult.BadResponse -> return currentRes
+        }
+        if (current.optString("wifiMode") == "1") {
+            return RouterResult.BadResponse(
+                "Wi-Fi settings are currently locked by EasyMesh / router mode",
+                current.toString()
+            )
         }
         if (!current.has("wifiOpen")) {
             return RouterResult.BadResponse(
@@ -235,8 +245,8 @@ class WifiRepository(
                 .filter { it.isNotEmpty() }
         }
 
-        val band24 = parseBandDetail(res24.data)
-        val band5 = parseBandDetail(res5.data)
+        val band24 = parseBandDetail(WifiBand.BAND_24G, res24.data)
+        val band5 = parseBandDetail(WifiBand.BAND_5G, res5.data)
         val details = WifiBandDetails(band24g = band24, band5g = band5)
         _bandDetails.value = details
         _config.value = WifiRadioConfig(
@@ -268,6 +278,13 @@ class WifiRepository(
         }
         WifiAndLanValidators.validateWifiPassword(key, authenticationType, cachedForbiddenKeys)?.let { err ->
             return RouterResult.BadResponse(err, "")
+        }
+        when (val ready = preflightWifiReady()) {
+            is RouterResult.Ok -> Unit
+            is RouterResult.NotLoggedIn -> return ready
+            is RouterResult.LimitedAccess -> return ready
+            is RouterResult.Unreachable -> return ready
+            is RouterResult.BadResponse -> return ready
         }
 
         val primaryResult = writeSingleBand(
@@ -329,18 +346,16 @@ class WifiRepository(
             WriteSpec(
                 cmd = band.cmd,
                 readExtra = mapOf("subcmd" to 0),
+                preflight = { cur ->
+                    if (cur.optString("wifiMode") == "1") {
+                        RouterResult.BadResponse(
+                            "Wi-Fi settings are currently locked by EasyMesh / router mode",
+                            cur.toString()
+                        )
+                    } else null
+                },
                 buildPayload = { cur ->
                     buildMap {
-                        val keys = cur.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            if (k !in IGNORED_COPY_KEYS) {
-                                val v = cur.opt(k)
-                                if (v != null && v != JSONObject.NULL) {
-                                    put(k, v)
-                                }
-                            }
-                        }
                         put("subcmd", 0)
                         put("wifiOpen", cur.optString("wifiOpen", "1"))
                         put("broadcast", expectedBroadcast)
@@ -364,7 +379,7 @@ class WifiRepository(
                         actualBroadcast == expectedBroadcast &&
                         keyMatches
                 },
-                parseResult = ::parseBandDetail,
+                parseResult = { readBack -> parseBandDetail(band, readBack) },
                 writeTimeoutSeconds = 20L,
                 verifyRetries = 10,
                 verifyDelayMs = 2000L,
@@ -408,23 +423,32 @@ class WifiRepository(
         return updated
     }
 
-    private fun parseBandDetail(json: JSONObject): WifiBandDetail = WifiBandDetail(
-        enabled = json.optString("wifiOpen") == "1",
-        ssid = decodeBase64Utf8(json.optString("ssid", "")),
-        key = json.optString("key", ""),
-        visibleBroadcast = json.optString("broadcast", "1") != "0",
-        authenticationType = json.optString("authenticationType", "2").ifBlank { "2" },
-        channel = json.optString("channel", "").ifBlank { "Auto" },
-        hasWifiSames = json.has("wifiSames"),
-        wifiSames = json.optString("wifiSames") == "1"
-    )
+    private fun parseBandDetail(band: WifiBand, json: JSONObject): WifiBandDetail {
+        val primaryChannelKey = if (band == WifiBand.BAND_24G) "wifi24Channel" else "wifi5Channel"
+        val channel = json.optString(primaryChannelKey, "")
+            .ifBlank { json.optString("channel", "") }
+            .ifBlank { "Auto" }
+        return WifiBandDetail(
+            enabled = json.optString("wifiOpen") == "1",
+            ssid = decodeBase64Utf8(json.optString("ssid", "")),
+            key = json.optString("key", ""),
+            visibleBroadcast = json.optString("broadcast", "1") != "0",
+            authenticationType = json.optString("authenticationType", "2").ifBlank { "2" },
+            channel = channel,
+            hasWifiSames = json.has("wifiSames"),
+            wifiSames = json.optString("wifiSames") == "1"
+        )
+    }
 
-    /** Preflights Wi-Fi driver readiness (`cmd 417` `wifiStatus == "1"`). */
+    /**
+     * Preflights Wi-Fi driver readiness (`cmd 417`). The X17M reports `wifiStatus == "1"` when ready; the
+     * X20 leaves it empty, so there only an explicit `"0"` means the radio is still initializing.
+     */
     fun preflightWifiReady(): RouterResult<Unit> {
         val res = session.execute(cmd = 417, method = "GET", timeoutSeconds = 5L)
         return when (res) {
             is RouterResult.Ok -> {
-                if (res.data.optString("wifiStatus", "") == "1") {
+                if (isWifiReady(res.data.optString("wifiStatus", ""), routerModel())) {
                     RouterResult.Ok(Unit)
                 } else {
                     RouterResult.BadResponse("Wi-Fi is still initializing on the router. Please wait a moment and try again.")
@@ -434,137 +458,6 @@ class WifiRepository(
             is RouterResult.LimitedAccess -> res
             is RouterResult.Unreachable -> res
             is RouterResult.BadResponse -> res
-        }
-    }
-
-    /** Loads Guest Wi-Fi (`subcmd: 1` on `cmd 2` / `cmd 211`) for permitted bands. */
-    fun loadGuestWifi(load24g: Boolean = true, load5g: Boolean = true): RouterResult<GuestWifiSnapshot> {
-        var b24 = _guestWifi.value.band24g
-        var b5 = _guestWifi.value.band5g
-        var firstError: RouterResult<GuestWifiSnapshot>? = null
-
-        if (load24g) {
-            when (val r = loadGuestBand(WifiBand.BAND_24G)) {
-                is RouterResult.Ok -> b24 = r.data
-                is RouterResult.NotLoggedIn -> return r
-                is RouterResult.Unreachable -> firstError = firstError ?: r
-                is RouterResult.LimitedAccess -> firstError = firstError ?: r
-                is RouterResult.BadResponse -> firstError = firstError ?: r
-            }
-        }
-        if (load5g) {
-            when (val r = loadGuestBand(WifiBand.BAND_5G)) {
-                is RouterResult.Ok -> b5 = r.data
-                is RouterResult.NotLoggedIn -> return r
-                is RouterResult.Unreachable -> firstError = firstError ?: r
-                is RouterResult.LimitedAccess -> firstError = firstError ?: r
-                is RouterResult.BadResponse -> firstError = firstError ?: r
-            }
-        }
-        val snapshot = GuestWifiSnapshot(band24g = b24, band5g = b5)
-        _guestWifi.value = snapshot
-        return if (!load24g && !load5g) {
-            RouterResult.Ok(snapshot)
-        } else if (firstError != null && ((!load24g || b24 == _guestWifi.value.band24g) && (!load5g || b5 == _guestWifi.value.band5g))) {
-            firstError
-        } else {
-            RouterResult.Ok(snapshot)
-        }
-    }
-
-    private fun loadGuestBand(band: WifiBand): RouterResult<GuestWifiBandConfig> {
-        val mainRes = session.execute(cmd = band.cmd, method = "GET", extra = mapOf("subcmd" to 0), timeoutSeconds = 5L)
-        val mainJson = when (mainRes) {
-            is RouterResult.Ok -> mainRes.data
-            is RouterResult.NotLoggedIn -> return mainRes
-            is RouterResult.LimitedAccess -> return mainRes
-            is RouterResult.Unreachable -> return mainRes
-            is RouterResult.BadResponse -> return mainRes
-        }
-        val mainOpen = mainJson.optString("wifiOpen", "0") == "1"
-        if (!mainOpen) {
-            return RouterResult.Ok(GuestWifiBandConfig(wifiOpen = false, mainWifiOpen = false))
-        }
-        val guestRes = session.execute(cmd = band.cmd, method = "GET", extra = mapOf("subcmd" to 1), timeoutSeconds = 5L)
-        val guestJson = when (guestRes) {
-            is RouterResult.Ok -> guestRes.data
-            is RouterResult.NotLoggedIn -> return guestRes
-            is RouterResult.LimitedAccess -> return guestRes
-            is RouterResult.Unreachable -> return guestRes
-            is RouterResult.BadResponse -> return guestRes
-        }
-        return RouterResult.Ok(parseGuestBand(guestJson, mainOpen = true))
-    }
-
-    /** Saves Guest Wi-Fi (`subcmd: 1` on `cmd 2` / `cmd 211`) after `cmd 417` preflight. */
-    suspend fun saveGuestWifi(band: WifiBand, config: GuestWifiBandConfig): RouterResult<GuestWifiSnapshot> {
-        if (config.wifiOpen) {
-            if (!config.mainWifiOpen) {
-                return RouterResult.BadResponse("Turn on the primary ${band.label} Wi-Fi radio first before enabling Guest Wi-Fi")
-            }
-            WifiAndLanValidators.validateSsid(config.ssid, cachedForbiddenSsids)?.let { err ->
-                return RouterResult.BadResponse(err)
-            }
-            if (config.forbiddenSameSsids.any { it == config.ssid }) {
-                return RouterResult.BadResponse("Guest Wi-Fi SSID cannot be identical to another active Wi-Fi SSID")
-            }
-            WifiAndLanValidators.validateWifiPassword(config.key, config.authenticationType, cachedForbiddenKeys)?.let { err ->
-                return RouterResult.BadResponse(err)
-            }
-        }
-        when (val ready = preflightWifiReady()) {
-            is RouterResult.Ok -> Unit
-            is RouterResult.NotLoggedIn -> return ready
-            is RouterResult.LimitedAccess -> return ready
-            is RouterResult.Unreachable -> return ready
-            is RouterResult.BadResponse -> return ready
-        }
-
-        val encodedSsid = encodeBase64Utf8(config.ssid)
-        val expectedOpen = if (config.wifiOpen) "1" else "0"
-        val expectedBroadcast = if (config.visibleBroadcast) "1" else "0"
-        val expectedKey = if (config.authenticationType == "0") "" else config.key
-
-        val writeRes = writer.write(
-            WriteSpec(
-                cmd = band.cmd,
-                readExtra = mapOf("subcmd" to 1),
-                buildPayload = {
-                    mapOf(
-                        "subcmd" to 1,
-                        "wifiOpen" to expectedOpen,
-                        "broadcast" to expectedBroadcast,
-                        "ssid" to encodedSsid,
-                        "key" to expectedKey,
-                        "authenticationType" to config.authenticationType
-                    )
-                },
-                verify = { readBack ->
-                    readBack.optString("wifiOpen", "") == expectedOpen &&
-                        decodeBase64Utf8(readBack.optString("ssid", "")) == config.ssid &&
-                        readBack.optString("authenticationType", "") == config.authenticationType
-                },
-                parseResult = { readBack -> parseGuestBand(readBack, mainOpen = true) },
-                writeTimeoutSeconds = 20L,
-                verifyRetries = 6,
-                verifyDelayMs = 1500L,
-                allowEmptyWriteReply = true
-            )
-        )
-        return when (writeRes) {
-            is RouterResult.Ok -> {
-                val updated = if (band == WifiBand.BAND_24G) {
-                    _guestWifi.value.copy(band24g = writeRes.data)
-                } else {
-                    _guestWifi.value.copy(band5g = writeRes.data)
-                }
-                _guestWifi.value = updated
-                RouterResult.Ok(updated)
-            }
-            is RouterResult.NotLoggedIn -> writeRes
-            is RouterResult.LimitedAccess -> writeRes
-            is RouterResult.Unreachable -> writeRes
-            is RouterResult.BadResponse -> writeRes
         }
     }
 
@@ -609,7 +502,8 @@ class WifiRepository(
         }
 
         val cmd = if (band == WifiBand.BAND_24G) 230 else 231
-        val effectiveBw = if (band == WifiBand.BAND_5G && !config.dfsSwitch && config.bandWidth == "4") {
+        val allow160Mhz = routerModel().supports160Mhz5g && config.dfsSwitch
+        val effectiveBw = if (band == WifiBand.BAND_5G && !allow160Mhz && config.bandWidth == "4") {
             "3"
         } else {
             config.bandWidth
@@ -619,18 +513,28 @@ class WifiRepository(
         val perfFlag = if (config.performance) "1" else "0"
         val dfsFlag = if (config.dfsSwitch) "0" else "1"
 
+        var expectedCountry = config.countryCode
+        var expectedWorkMode = config.wifiWorkMode
+
         val writeRes = writer.write(
             WriteSpec(
                 cmd = cmd,
                 readCmd = cmd,
-                buildPayload = {
+                preflight = { cur ->
+                    if (cur.optString("wifiMode", "0") == "1") {
+                        RouterResult.BadResponse("Advanced Wi-Fi settings are read-only while operating in client/station mode")
+                    } else null
+                },
+                buildPayload = { cur ->
+                    expectedCountry = config.countryCode.ifBlank { cur.optString("countryCode", "") }
+                    expectedWorkMode = config.wifiWorkMode.ifBlank { cur.optString("wifiWorkMode", "") }
                     buildMap {
                         put("wifiOpen", openFlag)
                         put("wifiwmm", wmmFlag)
                         put("txPower", config.txPower)
-                        put("countryCode", config.countryCode)
+                        put("countryCode", expectedCountry)
                         put("channel", config.channel)
-                        put("wifiWorkMode", config.wifiWorkMode)
+                        put("wifiWorkMode", expectedWorkMode)
                         put("bandWidth", effectiveBw)
                         put("maxNum", config.maxNum.toString())
                         put("connectNum", config.connectNum.toString())
@@ -642,9 +546,25 @@ class WifiRepository(
                     }
                 },
                 verify = { readBack ->
+                    val countryOk = expectedCountry.isBlank() ||
+                        readBack.optString("countryCode", "") == expectedCountry
+                    val workModeOk = expectedWorkMode.isBlank() ||
+                        readBack.optString("wifiWorkMode", "") == expectedWorkMode
+                    val dfsOk = band != WifiBand.BAND_5G ||
+                        !readBack.has("dfsSwitch") ||
+                        readBack.optString("dfsSwitch", "") == dfsFlag
                     readBack.optString("bandWidth", "") == effectiveBw &&
                         readBack.optString("maxNum", "") == config.maxNum.toString() &&
-                        readBack.optString("wifiOpen", "") == openFlag
+                        readBack.optString("wifiOpen", "") == openFlag &&
+                        readBack.optString("channel", "") == config.channel &&
+                        readBack.optString("txPower", "") == config.txPower &&
+                        readBack.optString("connectNum", "").toIntOrNull() == config.connectNum &&
+                        readBack.optString("eliminateNum", "").toIntOrNull() == config.eliminateNum &&
+                        readBack.optString("wifiwmm", "") == wmmFlag &&
+                        readBack.optString("performance", "") == perfFlag &&
+                        countryOk &&
+                        workModeOk &&
+                        dfsOk
                 },
                 parseResult = { readBack -> parseWifiAdvanced(band, readBack) },
                 writeTimeoutSeconds = 20L,
@@ -698,7 +618,10 @@ class WifiRepository(
                 buildPayload = {
                     mapOf("txPower" to txPower, "txPower5g" to txPower)
                 },
-                verify = { readBack -> readBack.optString("txPower", "") == txPower },
+                verify = { readBack ->
+                    readBack.optString("txPower", "") == txPower &&
+                        (!readBack.has("txPower5g") || readBack.optString("txPower5g", "") == txPower)
+                },
                 parseResult = { readBack ->
                     WifiPower411Config(
                         txPower24g = readBack.optString("txPower", txPower),
@@ -715,247 +638,6 @@ class WifiRepository(
             _power411.value = writeRes.data
         }
         return writeRes
-    }
-
-    /** Loads WPS status across 2.4 GHz & 5 GHz (`cmd 132` + primary radio eligibility). */
-    fun loadWpsStatus(): RouterResult<WpsSnapshot> {
-        val w24Res = session.execute(cmd = 132, method = "GET", extra = mapOf("subcmd" to 0), timeoutSeconds = 5L)
-        val w5Res = session.execute(cmd = 132, method = "GET", extra = mapOf("subcmd" to 1), timeoutSeconds = 5L)
-        val w24 = w24Res.getOrNull()
-        val w5 = w5Res.getOrNull()
-        if (w24 == null && w5 == null) {
-            return when {
-                w24Res is RouterResult.NotLoggedIn -> w24Res
-                w5Res is RouterResult.NotLoggedIn -> w5Res
-                w24Res is RouterResult.Unreachable -> w24Res
-                w5Res is RouterResult.Unreachable -> w5Res
-                w24Res is RouterResult.LimitedAccess -> w24Res
-                w5Res is RouterResult.LimitedAccess -> w5Res
-                else -> RouterResult.BadResponse("Could not load WPS status")
-            }
-        }
-        val main24 = session.execute(cmd = 2, method = "GET", extra = mapOf("subcmd" to 0), timeoutSeconds = 5L).getOrNull()
-        val main5 = session.execute(cmd = 211, method = "GET", extra = mapOf("subcmd" to 0), timeoutSeconds = 5L).getOrNull()
-
-        val open24 = main24?.optString("wifiOpen")?.ifBlank { null }
-            ?: w24?.optString("wifiOpen")?.ifBlank { null }
-            ?: "1"
-        val open5 = main5?.optString("wifiOpen")?.ifBlank { null }
-            ?: w5?.optString("wifiOpen")?.ifBlank { null }
-            ?: "1"
-
-        val snap = WpsSnapshot(
-            band24g = WpsBandStatus(
-                enabled = w24?.optString("wlan2g_wps_switch", "0") == "1",
-                wifiOpen = open24 == "1",
-                authType = main24?.optString("authenticationType", "2")?.ifBlank { "2" } ?: "2",
-                visibleBroadcast = main24?.optString("broadcast", "1") != "0"
-            ),
-            band5g = WpsBandStatus(
-                enabled = w5?.optString("wlan5g_wps_switch", "0") == "1",
-                wifiOpen = open5 == "1",
-                authType = main5?.optString("authenticationType", "2")?.ifBlank { "2" } ?: "2",
-                visibleBroadcast = main5?.optString("broadcast", "1") != "0"
-            )
-        )
-        _wps.value = snap
-        return RouterResult.Ok(snap)
-    }
-
-    /** Enables or disables WPS (`cmd 132 subcmd 0|1`) after checking radio & WPA3/hidden-SSID guards. */
-    suspend fun setWpsEnabled(band: WifiBand, enabled: Boolean): RouterResult<WpsSnapshot> {
-        val status = _wps.value.let { if (band == WifiBand.BAND_24G) it.band24g else it.band5g }
-        if (enabled && !status.eligibleForWps) {
-            return RouterResult.BadResponse("WPS requires an active radio, visible SSID broadcast, and non-WPA3 encryption")
-        }
-        when (val ready = preflightWifiReady()) {
-            is RouterResult.Ok -> Unit
-            is RouterResult.NotLoggedIn -> return ready
-            is RouterResult.LimitedAccess -> return ready
-            is RouterResult.Unreachable -> return ready
-            is RouterResult.BadResponse -> return ready
-        }
-        val subcmd = if (band == WifiBand.BAND_24G) 0 else 1
-        val keyName = if (band == WifiBand.BAND_24G) "wlan2g_wps_switch" else "wlan5g_wps_switch"
-        val flag = if (enabled) "1" else "0"
-        val writeRes = writer.write(
-            WriteSpec(
-                cmd = 132,
-                readCmd = 132,
-                readExtra = mapOf("subcmd" to subcmd),
-                skipPreRead = true,
-                buildPayload = { mapOf("subcmd" to subcmd, keyName to flag) },
-                verify = { readBack -> readBack.optString(keyName, "") == flag },
-                parseResult = { Unit },
-                writeTimeoutSeconds = 20L,
-                verifyRetries = 6,
-                verifyDelayMs = 1500L,
-                allowEmptyWriteReply = true
-            )
-        )
-        if (writeRes !is RouterResult.Ok) {
-            @Suppress("UNCHECKED_CAST")
-            return writeRes as RouterResult<WpsSnapshot>
-        }
-        return loadWpsStatus()
-    }
-
-    /** Submits an 8-digit enrollee WPS PIN (`cmd 243 subcmd 0|1`). */
-    suspend fun startWpsPin(band: WifiBand, pin: String): RouterResult<Unit> {
-        Phase71Validators.validateWpsPin(pin)?.let { return RouterResult.BadResponse(it) }
-        val subcmd = if (band == WifiBand.BAND_24G) 0 else 1
-        return writer.write(
-            WriteSpec(
-                cmd = 243,
-                skipPreRead = true,
-                skipVerifyRead = true,
-                buildPayload = { mapOf("subcmd" to subcmd, "wpsPin" to pin.trim()) },
-                verify = { true },
-                parseResult = { Unit }
-            )
-        )
-    }
-
-    /** Triggers virtual WPS Push Button (`cmd 243 subcmd 2|3`). */
-    suspend fun startWpsPushButton(band: WifiBand): RouterResult<Unit> {
-        val subcmd = if (band == WifiBand.BAND_24G) 2 else 3
-        return writer.write(
-            WriteSpec(
-                cmd = 243,
-                skipPreRead = true,
-                skipVerifyRead = true,
-                buildPayload = { mapOf("subcmd" to subcmd) },
-                verify = { true },
-                parseResult = { Unit }
-            )
-        )
-    }
-
-    /** Opens a 120s router random WPS PIN pairing window (`cmd 244`). */
-    suspend fun openRandomWpsPin(band: WifiBand): RouterResult<String> {
-        return writer.write(
-            WriteSpec(
-                cmd = 244,
-                skipPreRead = true,
-                skipVerifyRead = true,
-                buildPayload = {
-                    if (band == WifiBand.BAND_5G) mapOf("wpsType" to 1) else emptyMap()
-                },
-                postAccepted = { postJson -> postJson.optString("random_ping", "").isNotBlank() },
-                verifyPost = { postJson ->
-                    if (postJson.optString("random_ping", "").isBlank()) {
-                        RouterResult.BadResponse("Router did not return a random WPS PIN")
-                    } else null
-                },
-                verify = { true },
-                parseResult = { postJson -> postJson.optString("random_ping", "") }
-            )
-        )
-    }
-
-    /** Polls `cmd 325` for random-PIN completion and clears `wps_is_success_state` when `"1"`. */
-    suspend fun pollRandomWpsSuccess(): RouterResult<Boolean> {
-        val res = session.execute(cmd = 325, method = "GET", timeoutSeconds = 5L)
-        return when (res) {
-            is RouterResult.Ok -> {
-                val matched = res.data.optString("wps_is_success_state", "0") == "1"
-                if (matched) {
-                    writer.write(
-                        WriteSpec(
-                            cmd = 325,
-                            skipPreRead = true,
-                            skipVerifyRead = true,
-                            buildPayload = { mapOf("wps_is_success_state" to "0") },
-                            verify = { true },
-                            parseResult = { Unit }
-                        )
-                    )
-                }
-                RouterResult.Ok(matched)
-            }
-            is RouterResult.NotLoggedIn -> res
-            is RouterResult.LimitedAccess -> res
-            is RouterResult.Unreachable -> res
-            is RouterResult.BadResponse -> res
-        }
-    }
-
-    /** Loads Wi-Fi Schedule (`cmd 503`). */
-    fun loadWifiSchedule(): RouterResult<WifiScheduleConfig> {
-        val res = session.execute(cmd = 503, method = "GET", timeoutSeconds = 5L)
-        return when (res) {
-            is RouterResult.Ok -> {
-                val cfg = parseWifiSchedule(res.data)
-                _schedule.value = cfg
-                RouterResult.Ok(cfg)
-            }
-            is RouterResult.NotLoggedIn -> res
-            is RouterResult.LimitedAccess -> res
-            is RouterResult.Unreachable -> res
-            is RouterResult.BadResponse -> res
-        }
-    }
-
-    /** Saves Wi-Fi Schedule (`cmd 503`). */
-    suspend fun saveWifiSchedule(config: WifiScheduleConfig): RouterResult<WifiScheduleConfig> {
-        if (config.onHour !in 0..23 || config.offHour !in 0..23 || config.onMinute !in 0..59 || config.offMinute !in 0..59) {
-            return RouterResult.BadResponse("Invalid schedule time")
-        }
-        val flag = if (config.enabled) "1" else "0"
-        val writeRes = writer.write(
-            WriteSpec(
-                cmd = 503,
-                readCmd = 503,
-                skipPreRead = true,
-                buildPayload = {
-                    buildMap {
-                        put("wifiSwitch", flag)
-                        if (config.enabled) {
-                            put("wifi_on_start_hour", config.onHour.toString())
-                            put("wifi_on_start_min", config.onMinute.toString())
-                            put("wifi_off_start_hour", config.offHour.toString())
-                            put("wifi_off_start_min", config.offMinute.toString())
-                        }
-                    }
-                },
-                verify = { readBack ->
-                    readBack.optString("wifiSwitch", "") == flag &&
-                        (!config.enabled || (
-                            readBack.optString("wifi_on_start_hour", "") == config.onHour.toString() &&
-                                readBack.optString("wifi_off_start_hour", "") == config.offHour.toString()
-                            ))
-                },
-                parseResult = ::parseWifiSchedule,
-                verifyRetries = 3,
-                verifyDelayMs = 400L
-            )
-        )
-        if (writeRes is RouterResult.Ok) {
-            _schedule.value = writeRes.data
-        }
-        return writeRes
-    }
-
-    private fun parseGuestBand(json: JSONObject, mainOpen: Boolean): GuestWifiBandConfig {
-        val ssidList = buildList {
-            val obj = json.optJSONObject("ssidList")
-            if (obj != null) {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val v = obj.optString(keys.next(), "")
-                    if (v.isNotBlank()) add(v)
-                }
-            }
-        }
-        return GuestWifiBandConfig(
-            wifiOpen = json.optString("wifiOpen", "0") == "1",
-            visibleBroadcast = json.optString("broadcast", "1") != "0",
-            ssid = decodeBase64Utf8(json.optString("ssid", "")),
-            key = json.optString("key", ""),
-            authenticationType = json.optString("authenticationType", "2").ifBlank { "2" },
-            mainWifiOpen = mainOpen,
-            forbiddenSameSsids = ssidList
-        )
     }
 
     private fun parseWifiAdvanced(band: WifiBand, json: JSONObject): WifiAdvancedBandConfig {
@@ -986,15 +668,10 @@ class WifiRepository(
         )
     }
 
-    private fun parseWifiSchedule(json: JSONObject): WifiScheduleConfig = WifiScheduleConfig(
-        enabled = json.optString("wifiSwitch", "0") == "1",
-        onHour = json.optString("wifi_on_start_hour", "8").toIntOrNull()?.coerceIn(0, 23) ?: 8,
-        onMinute = json.optString("wifi_on_start_min", "0").toIntOrNull()?.coerceIn(0, 59) ?: 0,
-        offHour = json.optString("wifi_off_start_hour", "23").toIntOrNull()?.coerceIn(0, 23) ?: 23,
-        offMinute = json.optString("wifi_off_start_min", "0").toIntOrNull()?.coerceIn(0, 59) ?: 0
-    )
+}
 
-    companion object {
-        private val IGNORED_COPY_KEYS = setOf("cmd", "method", "success", "message", "token", "sessionId")
-    }
+/** `cmd 417` readiness rule per model; see [WifiRepository.preflightWifiReady]. */
+internal fun isWifiReady(wifiStatus: String, model: RouterModel): Boolean {
+    val status = wifiStatus.trim()
+    return if (model.requiresWifiReadyFlag) status == "1" else status != "0"
 }

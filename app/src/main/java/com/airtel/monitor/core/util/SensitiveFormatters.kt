@@ -21,42 +21,6 @@ object SensitiveFormatters {
         return maskedPrefix + clean.takeLast(suffixCount)
     }
 
-    fun validateRouterPassword(
-        oldPassword: String,
-        newPassword: String,
-        confirmPassword: String
-    ): String? {
-        if (oldPassword.isBlank()) {
-            return "Current password is required"
-        }
-        if (newPassword.isEmpty()) {
-            return "New password cannot be blank"
-        }
-        if (newPassword.any { it.isWhitespace() }) {
-            return "Password cannot contain spaces"
-        }
-        if (newPassword.any { it.code < 0x20 || it.code > 0x7E }) {
-            return "Password must use printable ASCII characters only"
-        }
-        if (newPassword.length !in 8..63) {
-            return "Password must be 8 to 63 characters"
-        }
-        if (newPassword == oldPassword) {
-            return "New password must differ from current password"
-        }
-        val hasUpper = newPassword.any { it in 'A'..'Z' }
-        val hasLower = newPassword.any { it in 'a'..'z' }
-        val hasDigit = newPassword.any { it in '0'..'9' }
-        val hasSymbol = newPassword.any { !it.isLetterOrDigit() }
-        if (!hasUpper || !hasLower || !hasDigit || !hasSymbol) {
-            return "Include uppercase, lowercase, number, and special character"
-        }
-        if (newPassword != confirmPassword) {
-            return "New password confirmation does not match"
-        }
-        return null
-    }
-
     fun validateLogSizeKb(raw: String): String? {
         val value = raw.trim().toIntOrNull() ?: return "Log size must be a whole number (KB)"
         if (value !in 1..2000) return "Log size must be between 1 and 2000 KB"

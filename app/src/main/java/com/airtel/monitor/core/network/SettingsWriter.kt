@@ -1,6 +1,8 @@
 package com.airtel.monitor.core.network
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -32,52 +34,43 @@ class SettingsWriter(
     private val session: RouterSession,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) {
-    suspend fun <T> write(spec: WriteSpec<T>): RouterResult<T> {
+    private val writeMutex = Mutex()
+
+    suspend fun <T> write(spec: WriteSpec<T>): RouterResult<T> = writeMutex.withLock {
         val current = if (spec.skipPreRead) {
             JSONObject()
         } else {
             val currentRes = session.execute(spec.readCmd, method = "GET", extra = spec.readExtra)
             when (currentRes) {
                 is RouterResult.Ok -> currentRes.data
-                is RouterResult.NotLoggedIn -> return currentRes
-                is RouterResult.LimitedAccess -> return currentRes
-                is RouterResult.Unreachable -> return currentRes
-                is RouterResult.BadResponse -> return currentRes
+                is RouterResult.NotLoggedIn -> return@withLock currentRes
+                is RouterResult.LimitedAccess -> return@withLock currentRes
+                is RouterResult.Unreachable -> return@withLock currentRes
+                is RouterResult.BadResponse -> return@withLock currentRes
             }
         }
 
         when (val preflightResult = spec.preflight(current)) {
             null, is RouterResult.Ok -> Unit
-            is RouterResult.NotLoggedIn -> return preflightResult
-            is RouterResult.LimitedAccess -> return preflightResult
-            is RouterResult.Unreachable -> return preflightResult
-            is RouterResult.BadResponse -> return preflightResult
+            is RouterResult.NotLoggedIn -> return@withLock preflightResult
+            is RouterResult.LimitedAccess -> return@withLock preflightResult
+            is RouterResult.Unreachable -> return@withLock preflightResult
+            is RouterResult.BadResponse -> return@withLock preflightResult
         }
 
-        val payload = spec.buildPayload(current).toMutableMap()
-        val tokenRes = session.fetchWriteToken()
-        val token = when (tokenRes) {
-            is RouterResult.Ok -> tokenRes.data
-            is RouterResult.NotLoggedIn -> return tokenRes
-            is RouterResult.LimitedAccess -> return tokenRes
-            is RouterResult.Unreachable -> return tokenRes
-            is RouterResult.BadResponse -> return tokenRes
-        }
-        payload["token"] = token
-
-        val postRes = session.execute(
+        val payload = spec.buildPayload(current)
+        val postRes = session.executePostWithFreshToken(
             cmd = spec.cmd,
-            method = "POST",
             extra = payload,
             timeoutSeconds = spec.writeTimeoutSeconds,
             allowEmptyReply = spec.allowEmptyWriteReply
         )
         val postJson = when (postRes) {
             is RouterResult.Ok -> postRes.data
-            is RouterResult.NotLoggedIn -> return postRes
-            is RouterResult.LimitedAccess -> return postRes
-            is RouterResult.Unreachable -> return postRes
-            is RouterResult.BadResponse -> return postRes
+            is RouterResult.NotLoggedIn -> return@withLock postRes
+            is RouterResult.LimitedAccess -> return@withLock postRes
+            is RouterResult.Unreachable -> return@withLock postRes
+            is RouterResult.BadResponse -> return@withLock postRes
         }
 
         if (postJson.length() > 0 || !spec.allowEmptyWriteReply) {
@@ -89,19 +82,22 @@ class SettingsWriter(
                 msg != "success" &&
                 flag != "0"
             if (rejected) {
-                return RouterResult.BadResponse(
+                return@withLock RouterResult.BadResponse(
                     message = msg.ifEmpty { "Router rejected changes for cmd ${spec.cmd}" },
                     rawBody = postJson.toString()
                 )
             }
-            spec.verifyPost(postJson)?.let { postFailure ->
-                @Suppress("UNCHECKED_CAST")
-                return postFailure as RouterResult<T>
+            when (val postFailure = spec.verifyPost(postJson)) {
+                null, is RouterResult.Ok -> Unit
+                is RouterResult.NotLoggedIn -> return@withLock postFailure
+                is RouterResult.LimitedAccess -> return@withLock postFailure
+                is RouterResult.Unreachable -> return@withLock postFailure
+                is RouterResult.BadResponse -> return@withLock postFailure
             }
         }
 
         if (spec.skipVerifyRead) {
-            return RouterResult.Ok(spec.parseResult(postJson))
+            return@withLock RouterResult.Ok(spec.parseResult(postJson))
         }
 
         var lastReadBack: JSONObject? = null
@@ -116,23 +112,23 @@ class SettingsWriter(
                 is RouterResult.Ok -> {
                     lastReadBack = readBackRes.data
                     if (spec.verify(readBackRes.data)) {
-                        return RouterResult.Ok(spec.parseResult(readBackRes.data))
+                        return@withLock RouterResult.Ok(spec.parseResult(readBackRes.data))
                     }
                 }
-                is RouterResult.NotLoggedIn -> return readBackRes
-                is RouterResult.LimitedAccess -> return readBackRes
+                is RouterResult.NotLoggedIn -> return@withLock readBackRes
+                is RouterResult.LimitedAccess -> return@withLock readBackRes
                 is RouterResult.Unreachable -> lastError = readBackRes
                 is RouterResult.BadResponse -> lastError = readBackRes
             }
         }
 
         if (lastReadBack != null) {
-            return RouterResult.BadResponse(
+            return@withLock RouterResult.BadResponse(
                 message = "Router did not confirm the updated settings for cmd ${spec.cmd}",
                 rawBody = lastReadBack.toString()
             )
         }
-        return lastError ?: RouterResult.BadResponse(
+        return@withLock lastError ?: RouterResult.BadResponse(
             message = "Router did not answer verification read for cmd ${spec.cmd}",
             rawBody = postJson.toString()
         )

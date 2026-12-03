@@ -32,6 +32,8 @@ class DeviceRepository(
         rawDevices.map(::enrichDevice)
     }
 
+    fun enrichDevices(raw: List<DeviceItem>): List<DeviceItem> = raw.map(::enrichDevice)
+
     fun saveAlias(device: DeviceItem, alias: String) {
         val trimmed = alias.trim()
         aliasStore.saveAlias(device.mac, trimmed)

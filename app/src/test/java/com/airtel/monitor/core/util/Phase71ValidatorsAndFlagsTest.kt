@@ -13,7 +13,7 @@ import org.junit.Test
 class Phase71ValidatorsAndFlagsTest {
 
     @Test
-    fun `cmd 80 parses hex page_hide and applies IP passthrough and networkMode gates`() {
+    fun `cmd 80 parses hex page_hide into capability flags`() {
         val raw = JSONObject(
             """
             {
@@ -35,45 +35,12 @@ class Phase71ValidatorsAndFlagsTest {
         )
         val flags = RouterFeatureFlags.fromJson80(raw)
         assertTrue(flags.isLoaded)
-        assertTrue(flags.dmzAvailable)
-        assertTrue(flags.portForwardAvailable)
-        assertTrue(flags.firewallRuleAvailable)
-        assertTrue(flags.urlFilterAvailable)
-        assertTrue(flags.ddosAvailable)
-        assertTrue(flags.upnpAvailable)
-        assertTrue(flags.trustedIpAvailable)
-        assertTrue(flags.wanDetectRescanAvailable)
         assertTrue(flags.wifiPowerCmd411Available)
         assertTrue(flags.ussdAvailable)
         assertTrue(flags.networkSetAvailable)
-        assertTrue(flags.apnAvailable)
         assertTrue(flags.trafficLimitAvailable)
-        assertTrue(flags.guestWifi24gAvailable)
-        assertTrue(flags.guestWifi5gAvailable)
-        assertTrue(flags.wpsAvailable)
-        assertTrue(flags.wifiScheduleAvailable)
-        assertTrue(flags.parentalControlAvailable)
-        assertTrue(flags.parentSpeedVisible)
-        assertTrue(flags.parentUrlVisible)
-        assertTrue(flags.parentTimeVisible)
         assertEquals(listOf("Admin", "Default"), flags.wifiSsidForbid)
         assertEquals(listOf("12345678"), flags.wifiPwdForbid)
-
-        val passthroughFlags = RouterFeatureFlags.fromJson80(
-            JSONObject(raw.toString()).put("ip_passthrough_sw", "1")
-        )
-        assertFalse(passthroughFlags.dmzAvailable)
-        assertFalse(passthroughFlags.portForwardAvailable)
-        assertFalse(passthroughFlags.trustedIpAvailable)
-        assertTrue(passthroughFlags.ddosAvailable)
-
-        val bridgeModeFlags = RouterFeatureFlags.fromJson80(
-            JSONObject(raw.toString()).put("network_mode", "7")
-        )
-        assertFalse(bridgeModeFlags.dmzAvailable)
-        assertFalse(bridgeModeFlags.portForwardAvailable)
-        assertFalse(bridgeModeFlags.trustedIpAvailable)
-        assertTrue(bridgeModeFlags.wanDetectRescanAvailable)
     }
 
     @Test
@@ -82,24 +49,24 @@ class Phase71ValidatorsAndFlagsTest {
             JSONObject().put("web_page_hide", "0000")
         )
         // Standard pageHideCheck defaults to hidden when not level 1; inverted pageHideCheck2 defaults to visible.
-        assertTrue(flagsZero.dmzAvailable)
-        assertFalse(flagsZero.upnpAvailable)
+        assertTrue(flagsZero.pageHideCheck2(61))
+        assertFalse(flagsZero.pageHideCheck(39))
 
         val flagsAllFLevel3 = RouterFeatureFlags.fromJson80(
             JSONObject()
                 .put("web_page_hide", "ffffffffffffffffffffffffffffffffffffffffffffffffffff")
                 .put("account_level", "3")
         )
-        assertTrue(flagsAllFLevel3.upnpAvailable)
-        assertFalse(flagsAllFLevel3.dmzAvailable)
+        assertTrue(flagsAllFLevel3.pageHideCheck(39))
+        assertFalse(flagsAllFLevel3.pageHideCheck2(61))
 
         val flagsAllFLevel1 = RouterFeatureFlags.fromJson80(
             JSONObject()
                 .put("web_page_hide", "ffffffffffffffffffffffffffffffffffffffffffffffffffff")
                 .put("account_level", "1")
         )
-        assertTrue(flagsAllFLevel1.upnpAvailable)
-        assertTrue(flagsAllFLevel1.dmzAvailable)
+        assertTrue(flagsAllFLevel1.pageHideCheck(39))
+        assertTrue(flagsAllFLevel1.pageHideCheck2(61))
     }
 
     @Test
@@ -127,37 +94,6 @@ class Phase71ValidatorsAndFlagsTest {
     }
 
     @Test
-    fun `IP and URL and time-window validators enforce bounds`() {
-        assertNull(Phase71Validators.validateIpOrRange("192.168.1.50", "IPV4"))
-        assertNull(Phase71Validators.validateIpOrRange("192.168.1.10-192.168.1.20", "IPV4", allowRange = true))
-        assertNotNull(Phase71Validators.validateIpOrRange("192.168.1.20-192.168.1.10", "IPV4", allowRange = true))
-        assertNull(Phase71Validators.validateIpOrRange("2001:db8::1", "IPV6"))
-
-        assertNull(Phase71Validators.validateFilterUrl("example.com"))
-        assertNull(Phase71Validators.validateFilterUrl("https://sub.example.com/news"))
-        assertNotNull(Phase71Validators.validateFilterUrl("invalid url with spaces"))
-
-        assertNull(Phase71Validators.validateTimeWindow("08:00", "22:30"))
-        assertNotNull(Phase71Validators.validateTimeWindow("22:30", "08:00"))
-    }
-
-    @Test
-    fun `WPS PIN checksum and APN validators enforce router constraints`() {
-        assertNull(Phase71Validators.validateWpsPin("12345670"))
-        assertNotNull(Phase71Validators.validateWpsPin("12345671"))
-        assertNotNull(Phase71Validators.validateWpsPin("1234"))
-
-        assertNull(Phase71Validators.validateApnMtu("1500", "IPV4V6"))
-        assertNotNull(Phase71Validators.validateApnMtu("1200", "IPV6"))
-        assertNull(Phase71Validators.validateApnMtu("576", "IP"))
-        assertNotNull(Phase71Validators.validateApnMtu("500", "IP"))
-
-        assertNull(Phase71Validators.validateApnString("Airtel 5G", "Profile name"))
-        assertNotNull(Phase71Validators.validateApnString("", "APN"))
-        assertNull(Phase71Validators.validateApnCredential("user_1", "Username"))
-    }
-
-    @Test
     fun `USSD input validation and UTF-16BE hex decoding`() {
         assertNull(Phase71Validators.validateUssdInput("*123#", isReply = false))
         assertNotNull(Phase71Validators.validateUssdInput("123", isReply = false))
@@ -172,21 +108,5 @@ class Phase71ValidatorsAndFlagsTest {
         assertTrue(Phase71Validators.decodeUssdResponse("507") is UssdDecodedMessage.Timeout)
         assertTrue(Phase71Validators.decodeUssdResponse("506") is UssdDecodedMessage.CarrierError)
         assertTrue(Phase71Validators.decodeUssdResponse("") is UssdDecodedMessage.Empty)
-    }
-
-    @Test
-    fun `Port, cmd 400 conflict, cmd 11 datetime, timezone suffix, and parental speed validators`() {
-        assertNull(Phase71Validators.validatePortOrRange("80", required = true))
-        assertNull(Phase71Validators.validatePortOrRange("8000:8010", required = true))
-        assertNotNull(Phase71Validators.validatePortOrRange("8010:8000", required = true))
-        assertEquals("8000-8010", Phase71Validators.normalizePortRange("8000:8010", '-'))
-        assertEquals(80, Phase71Validators.findPortConflict("75:85", setOf(22, 80, 443)))
-        assertNull(Phase71Validators.findPortConflict("9000:9010", setOf(22, 80, 443)))
-
-        assertEquals("111518302026", Phase71Validators.formatCmd11Datetime(2026, 11, 15, 18, 30))
-        assertEquals("UTC-1", Phase71Validators.stripTimezoneSuffix("UTC-1_2"))
-
-        assertNull(Phase71Validators.validateParentalSpeed("500"))
-        assertNotNull(Phase71Validators.validateParentalSpeed("10001"))
     }
 }
