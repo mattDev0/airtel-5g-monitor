@@ -1,0 +1,98 @@
+import XCTest
+@testable import CellDeck
+import CellDeckShared
+
+private final class MockIosTransport: RouterHttpTransport {
+    var currentMode = "C"
+
+    func post(url: String, body: String, timeoutMs: Int64) async throws -> HttpResponse {
+        guard let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cmd = json["cmd"] as? Int else {
+            return HttpResponse(statusCode: 400, body: "{}")
+        }
+        let method = (json["method"] as? String) ?? "GET"
+        switch cmd {
+        case 80:
+            return HttpResponse(
+                statusCode: 200,
+                body: #"{"success":true,"cmd":80,"board_type":"ZLT X17U","real_device":"ZLT X17U","idu_dev_type":"ZLT W154R PLUS","PLMN":"62130","device_sn":"SN123","web_logo_path":"logo_mtn.png"}"#
+            )
+        case 113:
+            return HttpResponse(
+                statusCode: 200,
+                body: #"{"success":true,"cmd":113,"network_type_str":"5G(NSA)","signal_lvl":"5","network_operator":"MTN-NG","fake_version":"4.2.3","board_type":"ZLT X17U"}"#
+            )
+        case 232:
+            return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":232,"buffer":"3","token":"TOK"}"#)
+        case 100:
+            return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":100,"sessionId":"SID1","AUTH":"AUTH"}"#)
+        case 233:
+            return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":233,"token":"WT1"}"#)
+        case 205:
+            return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":205,"RSRP":"-59","RSRP_5G":"-80","currentband":"3+7","currentband_5g":"78","network_type_str":"5G(NSA)","network_operator":"MTN-NG","signal_lvl":"5"}"#)
+        case 402:
+            return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":402,"lanIp":"192.168.0.1","wan_ip":"10.1.1.1","dhcp_list_info":[]}"#)
+        case 218:
+            if method == "POST" {
+                if let m = json["networkMode"] as? String { currentMode = m }
+                return HttpResponse(statusCode: 200, body: #"{"success":true,"cmd":218,"message":"0"}"#)
+            }
+            return HttpResponse(statusCode: 200, body: "{\"success\":true,\"cmd\":218,\"networkMode\":\"\(currentMode)\",\"dialMode\":\"1\"}")
+        case 160:
+            return HttpResponse(statusCode: 200, body: #"{"success":false,"cmd":160,"message":"LIMITED_ACCESS"}"#)
+        case 161:
+            return HttpResponse(statusCode: 200, body: "")
+        default:
+            return HttpResponse(statusCode: 200, body: "{\"success\":true,\"cmd\":\(cmd)}")
+        }
+    }
+}
+
+private final class MockIosPersistence: IosProfilePersistence {
+    var snapshot = SavedProfilesSnapshot(profiles: [], activeId: nil)
+    func loadProfiles() async throws -> SavedProfilesSnapshot { snapshot }
+    func saveProfiles(profiles: [RouterProfile], activeId: String?) async throws {
+        snapshot = SavedProfilesSnapshot(profiles: profiles, activeId: activeId)
+    }
+}
+
+final class CellDeckSharedBridgeTests: XCTestCase {
+    func testSharedKmpCryptoAndNetworkModes() {
+        XCTAssertEqual(Base64Codec.shared.decodeToString(encoded: "SUNISUdPLTVHSFo="), "ICHIGO-5GHZ")
+        XCTAssertEqual(RouterModel.companion.detectFrom(boardType: "ZLT X17U", realDevice: nil), .x17u)
+        let x17uModes = NetworkModes.shared.optionsFor(model: .x17u).map { $0.code }
+        XCTAssertEqual(x17uModes, ["E", "C", "4", "6"])
+        let x20Modes = NetworkModes.shared.optionsFor(model: .x20).map { $0.code }
+        XCTAssertEqual(x20Modes, ["1E", "C", "10", "4", "6"])
+    }
+
+    func testBridgeProbeAndNetworkModeSwitch() async throws {
+        let transport = MockIosTransport()
+        let persistence = MockIosPersistence()
+        let bridge = CellDeckIosBridge(transport: transport, persistence: persistence)
+        defer { bridge.dispose() }
+
+        let probeOut = try await bridge.probeHost(host: "192.168.0.1")
+        XCTAssertEqual(probeOut.probe?.model, .x17u)
+        XCTAssertEqual(probeOut.probe?.operatorName, "MTN-NG")
+
+        let profile = RouterProfile(
+            id: "1",
+            name: "MTN X17U",
+            host: "192.168.0.1",
+            username: "admin",
+            password: "admin",
+            model: .x17u,
+            deviceSn: "SN123",
+            operatorName: "MTN-NG",
+            iduModel: "ZLT W154R PLUS"
+        )
+        let saveOut = try await bridge.saveAndSelectProfile(profile: profile, verifyLogin: true)
+        XCTAssertTrue(saveOut.ok)
+
+        let modeOut = try await bridge.setNetworkMode(modeCode: "4")
+        XCTAssertTrue(modeOut.ok)
+        XCTAssertEqual(transport.currentMode, "4")
+    }
+}

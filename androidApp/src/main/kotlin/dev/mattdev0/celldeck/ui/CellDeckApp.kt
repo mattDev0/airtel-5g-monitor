@@ -135,6 +135,7 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
                     onOpenAddRouter = { viewModel.openAddRouter() },
                     onAddDetectedRouter = { m -> viewModel.openAddRouter(prefillProbe = m.detectedProbe) },
                     onToggleMobileData = viewModel::toggleMobileData,
+                    onSetNetworkMode = viewModel::setNetworkMode,
                     onLoadWifi = viewModel::refreshWifi,
                     onToggleWifiBand = { cfg, enabled ->
                         viewModel.saveWifi(cfg.copy(enabled = enabled))
@@ -152,11 +153,13 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
 
                 AppTab.SIGNAL -> SignalScreen(
                     signal = signal,
+                    routerModel = activeProfile?.model ?: dev.mattdev0.celldeck.model.RouterModel.GENERIC_ZLT,
                     capabilities = capabilities,
                     bandLock = bandLock,
                     cellLock = cellLock,
                     busyAction = busyAction,
                     onRefresh = viewModel::refreshSignal,
+                    onSetNetworkMode = viewModel::setNetworkMode,
                     onSaveBandLock = viewModel::saveBandLock,
                     onSaveCellLock = viewModel::saveCellLock,
                 )

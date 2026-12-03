@@ -239,6 +239,14 @@ class CellDeckViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setNetworkMode(modeCode: String) {
+        viewModelScope.launch {
+            _busyAction.value = true
+            repository.setNetworkMode(modeCode)
+            _busyAction.value = false
+        }
+    }
+
     fun rebootRouter() {
         viewModelScope.launch {
             _busyAction.value = true

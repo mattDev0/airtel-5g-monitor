@@ -58,5 +58,8 @@ enum class RouterModel(
                 else -> GENERIC_ZLT
             }
         }
+
+        fun detectFrom(boardType: String?, realDevice: String? = null): RouterModel =
+            detect(boardType, realDevice)
     }
 }

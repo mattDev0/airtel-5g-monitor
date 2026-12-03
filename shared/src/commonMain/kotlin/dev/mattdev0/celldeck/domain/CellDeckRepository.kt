@@ -7,6 +7,7 @@ import dev.mattdev0.celldeck.model.ClientDevice
 import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.DiagToolMode
 import dev.mattdev0.celldeck.model.DiagnosticState
+import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterCapabilities
 import dev.mattdev0.celldeck.model.RouterMismatch
 import dev.mattdev0.celldeck.model.RouterModel
@@ -287,6 +288,7 @@ class CellDeckRepository(
                 val d402 = async { session.getJson(profile, 402) }
                 val d207 = async { runCatching { session.getJson(profile, 207) }.getOrNull() }
                 val d18 = async { runCatching { session.getJson(profile, 18) }.getOrNull() }
+                val d218 = async { runCatching { session.getJson(profile, 218) }.getOrNull() }
                 val d222 = async { runCatching { session.getJson(profile, 222) }.getOrNull() }
                 val d224 = async { runCatching { session.getJson(profile, 224) }.getOrNull() }
                 val d225 = async { runCatching { session.getJson(profile, 225) }.getOrNull() }
@@ -295,9 +297,11 @@ class CellDeckRepository(
                 val c402 = ZltProtocol.parseCmd402(d402.await())
                 val c207 = d207.await()?.let { ZltProtocol.parseCmd207(it) }
                 val c18 = d18.await()?.let { ZltProtocol.parseCmd18(it) }
+                val c218 = d218.await()
+                val netModeCode = c218?.str("networkMode").orEmpty()
                 val c222 = d222.await()?.let {
                     it.str("dialMode") == "1" || it.str("data_switch") == "1"
-                }
+                } ?: c218?.let { it.str("dialMode") == "1" }
                 val wifi24List = d224.await()?.let { ZltProtocol.parseWifiClients(it, "wlan24g_wifi_info") }
                     ?: emptyList()
                 val wifi5List = d225.await()?.let { ZltProtocol.parseWifiClients(it, "wlan5g_wifi_info") }
@@ -326,8 +330,17 @@ class CellDeckRepository(
                 )
 
                 val existingDash = _dashboard.value
+                val resolvedModeCode = netModeCode.ifBlank { existingDash.networkModeCode }
+                val resolvedModeLabel = if (resolvedModeCode.isNotBlank()) {
+                    NetworkModes.labelFor(resolvedModeCode)
+                } else {
+                    existingDash.networkModeLabel
+                }
+
                 _dashboard.value = existingDash.copy(
                     networkType = c205.networkType,
+                    networkModeCode = resolvedModeCode,
+                    networkModeLabel = resolvedModeLabel,
                     operatorName = c205.operatorName.ifBlank { profile.operatorName },
                     signalLevel = c205.signalLevel,
                     simPresent = true,
@@ -364,6 +377,8 @@ class CellDeckRepository(
                 val currentSig = _signal.value
                 _signal.value = currentSig.copy(
                     networkType = c205.networkType,
+                    networkModeCode = resolvedModeCode,
+                    networkModeLabel = resolvedModeLabel,
                     operatorName = c205.operatorName.ifBlank { profile.operatorName },
                     lte = c205.lte,
                     nr = c205.nr,
@@ -429,10 +444,15 @@ class CellDeckRepository(
             coroutineScope {
                 val d205 = async { session.getJson(profile, 205) }
                 val d342 = async { runCatching { session.getJson(profile, 342) }.getOrNull() }
+                val d218 = async { runCatching { session.getJson(profile, 218) }.getOrNull() }
                 val c205 = ZltProtocol.parseCmd205(d205.await())
                 val neighbours = d342.await()?.let { ZltProtocol.parseCmd342(it) } ?: emptyList()
+                val modeCode = d218.await()?.str("networkMode").orEmpty()
+                    .ifBlank { _signal.value.networkModeCode }
                 _signal.value = SignalState(
                     networkType = c205.networkType,
+                    networkModeCode = modeCode,
+                    networkModeLabel = NetworkModes.labelFor(modeCode),
                     operatorName = c205.operatorName.ifBlank { profile.operatorName },
                     lte = c205.lte,
                     nr = c205.nr,
@@ -494,6 +514,24 @@ class CellDeckRepository(
         }
         _dashboard.value = _dashboard.value.copy(mobileDataEnabled = enabled)
         _actionBanner.value = if (enabled) "Mobile data enabled" else "Mobile data paused"
+        refreshHome()
+    }
+
+    suspend fun setNetworkMode(modeCode: String): Result<Unit> = runCatching {
+        val profile = _activeProfile.value ?: error("No active router")
+        val resp = session.postJsonWithToken(
+            profile = profile,
+            cmd = 218,
+            extra = mapOf("networkMode" to JsonPrimitive(modeCode)),
+            timeoutMs = 15_000L,
+        )
+        if (!ZltProtocol.isSuccessOk(resp)) {
+            error(resp.str("message").ifBlank { "Failed to switch network mode" })
+        }
+        val label = NetworkModes.labelFor(modeCode)
+        _dashboard.value = _dashboard.value.copy(networkModeCode = modeCode, networkModeLabel = label)
+        _signal.value = _signal.value.copy(networkModeCode = modeCode, networkModeLabel = label)
+        _actionBanner.value = "Network mode set to $label"
         refreshHome()
     }
 

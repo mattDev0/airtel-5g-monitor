@@ -2,6 +2,8 @@ package dev.mattdev0.celldeck.model
 
 data class DashboardState(
     val networkType: String = "",
+    val networkModeCode: String = "",
+    val networkModeLabel: String = "",
     val operatorName: String = "",
     val signalLevel: Int = 0,
     val simPresent: Boolean = true,
@@ -54,6 +56,8 @@ data class DeviceHardwareInfo(
 
 data class SignalState(
     val networkType: String = "",
+    val networkModeCode: String = "",
+    val networkModeLabel: String = "",
     val operatorName: String = "",
     val lte: RadioMetrics = RadioMetrics(),
     val nr: RadioMetrics = RadioMetrics(),

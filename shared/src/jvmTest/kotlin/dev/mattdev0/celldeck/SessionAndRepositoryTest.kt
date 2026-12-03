@@ -7,6 +7,7 @@ import dev.mattdev0.celldeck.domain.ProfilePersistence
 import dev.mattdev0.celldeck.domain.RouterIdentityProbe
 import dev.mattdev0.celldeck.domain.RouterSession
 import dev.mattdev0.celldeck.domain.SpeedEstimator
+import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProfile
 import dev.mattdev0.celldeck.net.HttpResponse
@@ -39,6 +40,7 @@ private class FakeRouterTransport : RouterHttpTransport {
     var loginAttempts = 0
     var writeTokensIssued = 0
     var failNextWithNoAuth = false
+    var currentNetworkMode = "C"
     val recordedPosts = mutableListOf<Pair<Int, String>>()
 
     private var activeSid = "VALID_SID_123"
@@ -102,6 +104,15 @@ private class FakeRouterTransport : RouterHttpTransport {
                 """{"success":true,"cmd":207,"uptime":"12278","cpu_usage":"4.57","device_temperature":"45","memory":"167264 kB, 14200 kB","memoryFree":"14172 kB","board_type":"$currentModelBoard","idu_dev_type":"ZLT W154R PLUS","real_fwversion":"4.2.3","idu_firmware_version":"1.2.9"}""",
             )
             18 -> ok("""{"success":true,"cmd":18,"rxBytes":"20000000","txBytes":"5000000","uptime":"12279"}""")
+            218 -> {
+                if (method == "POST") {
+                    assertEquals(lastWriteToken, obj.str("token"))
+                    currentNetworkMode = obj.str("networkMode").ifBlank { currentNetworkMode }
+                    ok("""{"success":true,"cmd":218,"message":"0"}""")
+                } else {
+                    ok("""{"success":true,"cmd":218,"networkMode":"$currentNetworkMode","flightMode":"0","dialMode":"1"}""")
+                }
+            }
             222 -> {
                 if (method == "POST") {
                     assertEquals(lastWriteToken, obj.str("token"))
@@ -245,5 +256,47 @@ class SessionAndRepositoryTest {
         assertEquals(attemptsBefore, transport.loginAttempts)
 
         scope.cancel()
+    }
+
+    @Test
+    fun networkModesAndIosBridgeWorkEndToEnd() = runTest {
+        assertEquals(listOf("E", "C", "4", "6"), NetworkModes.optionsFor(RouterModel.X17U).map { it.code })
+        assertEquals(listOf("1E", "C", "10", "4", "6"), NetworkModes.optionsFor(RouterModel.X20).map { it.code })
+
+        val transport = FakeRouterTransport()
+        val x17u = RouterProfile("x17u", "MTN X17U", "192.168.0.1", "admin", "admin", RouterModel.X17U)
+        val persistence = object : IosProfilePersistence {
+            private var saved = listOf(x17u)
+            private var active: String? = "x17u"
+            override suspend fun loadProfiles() = SavedProfilesSnapshot(saved, active)
+            override suspend fun saveProfiles(profiles: List<RouterProfile>, activeId: String?) {
+                saved = profiles
+                active = activeId
+            }
+        }
+        val bridge = CellDeckIosBridge(transport, persistence)
+
+        bridge.initialize()
+        bridge.refreshHome()
+
+        var latestDash = dev.mattdev0.celldeck.model.DashboardState()
+        val sub = bridge.observeDashboard { latestDash = it }
+        kotlinx.coroutines.delay(50)
+        assertEquals("C", latestDash.networkModeCode)
+        assertEquals("5G NSA Only", latestDash.networkModeLabel)
+
+        val modeRes = bridge.setNetworkMode("4")
+        assertTrue(modeRes.ok)
+        assertEquals("4", transport.currentNetworkMode)
+
+        val toggleRes = bridge.toggleMobileData(false)
+        assertTrue(toggleRes.ok)
+
+        val probeRes = bridge.probeHost("192.168.0.1")
+        assertNotNull(probeRes.probe)
+        assertEquals(RouterModel.X17U, probeRes.probe?.model)
+
+        sub.close()
+        bridge.dispose()
     }
 }

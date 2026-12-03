@@ -38,9 +38,11 @@ import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.CellLockState
 import dev.mattdev0.celldeck.model.RadioMetrics
 import dev.mattdev0.celldeck.model.RouterCapabilities
+import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.SignalState
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.MetricKeyValue
+import dev.mattdev0.celldeck.ui.components.NetworkModePickerSheet
 import dev.mattdev0.celldeck.ui.components.PillBadge
 import dev.mattdev0.celldeck.ui.components.rsrpColor
 import dev.mattdev0.celldeck.ui.components.sinrColor
@@ -49,17 +51,20 @@ import dev.mattdev0.celldeck.ui.theme.TabularNumeralStyle
 @Composable
 fun SignalScreen(
     signal: SignalState,
+    routerModel: RouterModel,
     capabilities: RouterCapabilities,
     bandLock: BandLockState?,
     cellLock: CellLockState?,
     busyAction: Boolean,
     onRefresh: () -> Unit,
+    onSetNetworkMode: (String) -> Unit,
     onSaveBandLock: (BandLockState) -> Unit,
     onSaveCellLock: (isNr: Boolean, enabled: Boolean, entries: List<CellLockEntry>) -> Unit,
 ) {
     LaunchedEffect(Unit) {
         onRefresh()
     }
+    var showModeSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -89,6 +94,29 @@ fun SignalScreen(
             }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh signal")
+            }
+        }
+
+        DeckCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Network Mode", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        signal.networkModeLabel.ifBlank { "Automatic" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.FilledTonalButton(
+                    onClick = { showModeSheet = true },
+                    enabled = !busyAction,
+                ) {
+                    Text("Change")
+                }
             }
         }
 
@@ -153,6 +181,16 @@ fun SignalScreen(
                 onSave = onSaveCellLock,
             )
         }
+    }
+
+    if (showModeSheet) {
+        NetworkModePickerSheet(
+            model = routerModel,
+            currentModeCode = signal.networkModeCode,
+            busy = busyAction,
+            onSelectMode = onSetNetworkMode,
+            onDismiss = { showModeSheet = false },
+        )
     }
 }
 

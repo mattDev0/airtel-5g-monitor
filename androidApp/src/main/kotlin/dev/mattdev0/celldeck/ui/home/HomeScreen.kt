@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -77,14 +78,18 @@ import dev.mattdev0.celldeck.domain.ConnectionStatus
 import dev.mattdev0.celldeck.domain.WifiQrFormatter
 import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.DiagnosticState
+import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterCapabilities
 import dev.mattdev0.celldeck.model.RouterMismatch
+import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProfile
 import dev.mattdev0.celldeck.model.WifiBandConfig
 import dev.mattdev0.celldeck.model.WifiState
 import dev.mattdev0.celldeck.platform.generateQrImageBitmap
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.MetricKeyValue
+import dev.mattdev0.celldeck.ui.components.MobileDataConfirmDialog
+import dev.mattdev0.celldeck.ui.components.NetworkModePickerSheet
 import dev.mattdev0.celldeck.ui.components.PillBadge
 import dev.mattdev0.celldeck.ui.components.RebootConfirmDialog
 import dev.mattdev0.celldeck.ui.components.formatBytesHuman
@@ -114,6 +119,7 @@ fun HomeScreen(
     onOpenAddRouter: () -> Unit,
     onAddDetectedRouter: (RouterMismatch) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
+    onSetNetworkMode: (String) -> Unit,
     onLoadWifi: () -> Unit,
     onToggleWifiBand: (WifiBandConfig, Boolean) -> Unit,
     onRunQuickPing: (String) -> Unit,
@@ -127,6 +133,8 @@ fun HomeScreen(
     var showWifiSheet by remember { mutableStateOf(false) }
     var showQuickPingSheet by remember { mutableStateOf(false) }
     var showRebootConfirm by remember { mutableStateOf(false) }
+    var showMobileDataConfirm by remember { mutableStateOf(false) }
+    var showNetworkModeSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -431,7 +439,17 @@ fun HomeScreen(
                 active = dashboard.mobileDataEnabled,
                 enabled = !busyAction && status == ConnectionStatus.CONNECTED,
                 modifier = Modifier.weight(1f),
-                onClick = { onToggleMobileData(!dashboard.mobileDataEnabled) },
+                onClick = { showMobileDataConfirm = true },
+            )
+
+            QuickActionTile(
+                title = "Network Mode",
+                subtitle = NetworkModes.shortLabelFor(dashboard.networkModeCode).ifBlank { "Auto" },
+                icon = Icons.Rounded.Tune,
+                active = false,
+                enabled = !busyAction && status == ConnectionStatus.CONNECTED,
+                modifier = Modifier.weight(1f),
+                onClick = { showNetworkModeSheet = true },
             )
 
             QuickActionTile(
@@ -701,6 +719,27 @@ fun HomeScreen(
                 onReboot()
             },
             onDismiss = { showRebootConfirm = false },
+        )
+    }
+
+    if (showMobileDataConfirm) {
+        MobileDataConfirmDialog(
+            currentlyEnabled = dashboard.mobileDataEnabled,
+            onConfirm = {
+                showMobileDataConfirm = false
+                onToggleMobileData(!dashboard.mobileDataEnabled)
+            },
+            onDismiss = { showMobileDataConfirm = false },
+        )
+    }
+
+    if (showNetworkModeSheet) {
+        NetworkModePickerSheet(
+            model = activeProfile?.model ?: RouterModel.GENERIC_ZLT,
+            currentModeCode = dashboard.networkModeCode,
+            busy = busyAction,
+            onSelectMode = onSetNetworkMode,
+            onDismiss = { showNetworkModeSheet = false },
         )
     }
 }

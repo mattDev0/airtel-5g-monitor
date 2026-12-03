@@ -83,7 +83,7 @@ enum class ToolsSection(val label: String) {
     PING_TRACE("Ping & Trace"),
     SMS("SMS"),
     WIFI_QR("Wi-Fi & QR"),
-    ROUTER("Router Info"),
+    ROUTER("Router"),
 }
 
 @Composable

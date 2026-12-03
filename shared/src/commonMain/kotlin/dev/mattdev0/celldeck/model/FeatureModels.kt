@@ -104,3 +104,53 @@ data class CellLockState(
     val requiresReboot: Boolean = false,
     val restricted: Boolean = false,
 )
+
+data class NetworkModeOption(
+    val code: String,
+    val label: String,
+    val shortLabel: String,
+)
+
+object NetworkModes {
+    private val X17U_OPTIONS = listOf(
+        NetworkModeOption(code = "E", label = "Automatic (5G / 4G / 3G)", shortLabel = "Auto"),
+        NetworkModeOption(code = "C", label = "5G NSA Only", shortLabel = "5G NSA"),
+        NetworkModeOption(code = "4", label = "4G Only", shortLabel = "4G Only"),
+        NetworkModeOption(code = "6", label = "3G / 4G Only", shortLabel = "3G/4G"),
+    )
+
+    private val STANDARD_OPTIONS = listOf(
+        NetworkModeOption(code = "1E", label = "Automatic", shortLabel = "Auto"),
+        NetworkModeOption(code = "C", label = "5G NSA Only", shortLabel = "5G NSA"),
+        NetworkModeOption(code = "10", label = "5G SA Only", shortLabel = "5G SA"),
+        NetworkModeOption(code = "4", label = "4G Only", shortLabel = "4G Only"),
+        NetworkModeOption(code = "6", label = "3G / 4G Only", shortLabel = "3G/4G"),
+    )
+
+    fun optionsFor(model: RouterModel): List<NetworkModeOption> = when (model) {
+        RouterModel.X17U -> X17U_OPTIONS
+        RouterModel.X20, RouterModel.X17M, RouterModel.GENERIC_ZLT -> STANDARD_OPTIONS
+    }
+
+    fun labelFor(code: String): String = when (code.trim().uppercase()) {
+        "E", "1E", "1C", "131" -> "Automatic"
+        "C" -> "5G NSA Only"
+        "10" -> "5G SA Only"
+        "4" -> "4G Only"
+        "6" -> "3G / 4G Only"
+        "2" -> "3G Only"
+        "" -> ""
+        else -> "Mode $code"
+    }
+
+    fun shortLabelFor(code: String): String = when (code.trim().uppercase()) {
+        "E", "1E", "1C", "131" -> "Auto"
+        "C" -> "5G NSA"
+        "10" -> "5G SA"
+        "4" -> "4G Only"
+        "6" -> "3G/4G"
+        "2" -> "3G Only"
+        "" -> ""
+        else -> code
+    }
+}
