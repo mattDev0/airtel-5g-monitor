@@ -104,7 +104,7 @@ object AirtelTheme {
 @Composable
 fun AirtelMonitorTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themePreference) {
