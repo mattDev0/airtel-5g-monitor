@@ -1,35 +1,17 @@
 *.iml
-.gradle
+.gradle/
+.kotlin/
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+/.idea/
 .DS_Store
-/build
+build/
 /captures
 .externalNativeBuild
 .cxx
 local.properties
-
-# --- Python (desktop / mobile / tooling) ---
-__pycache__/
-*.pyc
-desktop/device_aliases.json
-
-# --- Local build helper (machine-specific absolute paths) ---
-/build_install.bat
-
-# --- IDE ---
-/.idea/
-
-# --- Local APK/IPA backups and build outputs (never commit binaries) ---
-/apk_backup/
-/backup/
 *.apk
 *.ipa
+*.aab
 /build_artifacts/
 iosApp/*.xcodeproj/
 iosApp/*.xcworkspace/

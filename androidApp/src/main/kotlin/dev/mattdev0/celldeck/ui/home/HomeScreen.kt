@@ -1,0 +1,913 @@
+package dev.mattdev0.celldeck.ui.home
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NetworkPing
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.mattdev0.celldeck.domain.ConnectionStatus
+import dev.mattdev0.celldeck.domain.WifiQrFormatter
+import dev.mattdev0.celldeck.model.DashboardState
+import dev.mattdev0.celldeck.model.DiagnosticState
+import dev.mattdev0.celldeck.model.RouterCapabilities
+import dev.mattdev0.celldeck.model.RouterMismatch
+import dev.mattdev0.celldeck.model.RouterProfile
+import dev.mattdev0.celldeck.model.WifiBandConfig
+import dev.mattdev0.celldeck.model.WifiState
+import dev.mattdev0.celldeck.platform.generateQrImageBitmap
+import dev.mattdev0.celldeck.ui.components.DeckCard
+import dev.mattdev0.celldeck.ui.components.MetricKeyValue
+import dev.mattdev0.celldeck.ui.components.PillBadge
+import dev.mattdev0.celldeck.ui.components.RebootConfirmDialog
+import dev.mattdev0.celldeck.ui.components.formatBytesHuman
+import dev.mattdev0.celldeck.ui.components.formatMbHuman
+import dev.mattdev0.celldeck.ui.components.formatMbps
+import dev.mattdev0.celldeck.ui.components.formatUptimeSeconds
+import dev.mattdev0.celldeck.ui.components.rsrpColor
+import dev.mattdev0.celldeck.ui.components.sinrColor
+import dev.mattdev0.celldeck.ui.theme.MonospaceOutputStyle
+import dev.mattdev0.celldeck.ui.theme.TabularNumeralStyle
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    activeProfile: RouterProfile?,
+    profiles: List<RouterProfile>,
+    status: ConnectionStatus,
+    statusMessage: String?,
+    mismatch: RouterMismatch?,
+    capabilities: RouterCapabilities,
+    dashboard: DashboardState,
+    wifiState: WifiState,
+    diagnostics: DiagnosticState,
+    busyAction: Boolean,
+    onRefresh: () -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onOpenAddRouter: () -> Unit,
+    onAddDetectedRouter: (RouterMismatch) -> Unit,
+    onToggleMobileData: (Boolean) -> Unit,
+    onLoadWifi: () -> Unit,
+    onToggleWifiBand: (WifiBandConfig, Boolean) -> Unit,
+    onRunQuickPing: (String) -> Unit,
+    onStopPing: () -> Unit,
+    onOpenFullPingTrace: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onOpenLocks: () -> Unit,
+    onReboot: () -> Unit,
+) {
+    var showProfileSwitcher by remember { mutableStateOf(false) }
+    var showWifiSheet by remember { mutableStateOf(false) }
+    var showQuickPingSheet by remember { mutableStateOf(false) }
+    var showRebootConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Top Bar: Router Switcher + Status Dot + Refresh
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(50))
+                    .clickable { showProfileSwitcher = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor(status)),
+                    )
+                    Text(
+                        text = activeProfile?.name ?: "CellDeck",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        Icons.Rounded.ExpandMore,
+                        contentDescription = "Switch router",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+            }
+        }
+
+        // Mismatch Banner (guards against sending wrong router creds at shared IP)
+        mismatch?.let { m ->
+            DeckCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "New router detected: ${m.detectedProbe.boardType}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = m.reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val matchingExisting = profiles.firstOrNull {
+                        it.model == m.detectedProbe.model && it.host == m.detectedProbe.host
+                    }
+                    if (matchingExisting != null) {
+                        Button(onClick = { onSelectProfile(matchingExisting.id) }) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Switch to ${matchingExisting.name}")
+                        }
+                    } else {
+                        Button(onClick = { onAddDetectedRouter(m) }) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Connect ${m.detectedProbe.boardType}")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auth / Offline Status Banner (hidden when mismatch banner is active)
+        if (mismatch == null && status != ConnectionStatus.CONNECTED && statusMessage != null) {
+            DeckCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+
+        // Connection Hero Card
+        DeckCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PillBadge(
+                        text = dashboard.networkType.ifBlank { status.name.replace('_', ' ') },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Rounded.SignalCellularAlt,
+                    )
+                    if (dashboard.operatorName.isNotBlank()) {
+                        PillBadge(text = dashboard.operatorName)
+                    }
+                }
+                val primaryRsrp = dashboard.nrRsrpDbm ?: dashboard.lteRsrpDbm
+                if (primaryRsrp != null) {
+                    Text(
+                        text = "$primaryRsrp dBm",
+                        style = MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                        color = rsrpColor(primaryRsrp),
+                    )
+                }
+            }
+
+            val bandSummary = listOfNotNull(
+                dashboard.lteBands.takeIf { it.isNotBlank() },
+                dashboard.nrBand.takeIf { it.isNotBlank() },
+            ).joinToString(" + ")
+
+            Text(
+                text = bandSummary.ifBlank { "Waiting for radio telemetry..." },
+                style = MaterialTheme.typography.headlineMedium,
+            )
+
+            val subInfo = listOfNotNull(
+                dashboard.totalBandwidthLabel.takeIf { it.isNotBlank() },
+                dashboard.wanIp.takeIf { it.isNotBlank() }?.let { "WAN $it" },
+                dashboard.onlineDuration.takeIf { it.isNotBlank() }?.let { "Online $it" },
+            ).joinToString(" · ")
+            if (subInfo.isNotBlank()) {
+                Text(
+                    text = subInfo,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (dashboard.nrRsrpDbm != null) {
+                    MetricKeyValue(
+                        label = "5G RSRP",
+                        value = "${dashboard.nrRsrpDbm} dBm",
+                        valueColor = rsrpColor(dashboard.nrRsrpDbm),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (dashboard.nrSinrDb != null) {
+                    MetricKeyValue(
+                        label = "5G SINR",
+                        value = "${dashboard.nrSinrDb} dB",
+                        valueColor = sinrColor(dashboard.nrSinrDb),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (dashboard.lteRsrpDbm != null) {
+                    MetricKeyValue(
+                        label = "4G RSRP",
+                        value = "${dashboard.lteRsrpDbm} dBm",
+                        valueColor = rsrpColor(dashboard.lteRsrpDbm),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Live Speed & Usage Card
+        DeckCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "Download",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = formatMbps(dashboard.downMbps),
+                            style = MaterialTheme.typography.headlineMedium.merge(TabularNumeralStyle),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Mbps",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.ArrowUpward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "Upload",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = formatMbps(dashboard.upMbps),
+                            style = MaterialTheme.typography.headlineMedium.merge(TabularNumeralStyle),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Mbps",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                MetricKeyValue(
+                    label = "Session RX",
+                    value = formatBytesHuman(dashboard.sessionRxBytes),
+                    modifier = Modifier.weight(1f),
+                )
+                MetricKeyValue(
+                    label = "Session TX",
+                    value = formatBytesHuman(dashboard.sessionTxBytes),
+                    modifier = Modifier.weight(1f),
+                )
+                MetricKeyValue(
+                    label = "Monthly",
+                    value = formatMbHuman(dashboard.monthlyTotalMb),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // Quick Access Actions — 1 tap right on Home
+        Text(
+            text = "Quick Access",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, start = 4.dp),
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            maxItemsInEachRow = 2,
+        ) {
+            QuickActionTile(
+                title = "Mobile Data",
+                subtitle = if (dashboard.mobileDataEnabled) "Connected" else "Paused",
+                icon = Icons.Rounded.CellTower,
+                active = dashboard.mobileDataEnabled,
+                enabled = !busyAction && status == ConnectionStatus.CONNECTED,
+                modifier = Modifier.weight(1f),
+                onClick = { onToggleMobileData(!dashboard.mobileDataEnabled) },
+            )
+
+            QuickActionTile(
+                title = "Wi-Fi & QR",
+                subtitle = buildString {
+                    if (dashboard.wifi5Enabled) append("5G")
+                    if (dashboard.wifi24Enabled && dashboard.wifi5Enabled) append(" + ")
+                    if (dashboard.wifi24Enabled) append("2.4G")
+                    if (!dashboard.wifi24Enabled && !dashboard.wifi5Enabled) append("Off")
+                },
+                icon = Icons.Rounded.QrCode2,
+                active = dashboard.wifi5Enabled || dashboard.wifi24Enabled,
+                enabled = status == ConnectionStatus.CONNECTED,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    onLoadWifi()
+                    showWifiSheet = true
+                },
+            )
+
+            QuickActionTile(
+                title = "Quick Ping",
+                subtitle = "Test 8.8.8.8",
+                icon = Icons.Rounded.NetworkPing,
+                active = false,
+                enabled = status == ConnectionStatus.CONNECTED,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    showQuickPingSheet = true
+                    onRunQuickPing("8.8.8.8")
+                },
+            )
+
+            QuickActionTile(
+                title = "Reboot",
+                subtitle = "Restart router",
+                icon = Icons.Rounded.RestartAlt,
+                active = false,
+                enabled = !busyAction && status == ConnectionStatus.CONNECTED,
+                modifier = Modifier.weight(1f),
+                onClick = { showRebootConfirm = true },
+            )
+
+            if (capabilities.anyLockSupported) {
+                QuickActionTile(
+                    title = "Band / Cell Lock",
+                    subtitle = "Lock LTE & 5G",
+                    icon = Icons.Rounded.Lock,
+                    active = false,
+                    enabled = status == ConnectionStatus.CONNECTED,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenLocks,
+                )
+            }
+        }
+
+        // Compact Health Strip
+        DeckCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        Icons.Rounded.Thermostat,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    MetricKeyValue(
+                        label = "ODU Temp",
+                        value = dashboard.temperatureC?.let { "$it°C" } ?: "—",
+                    )
+                }
+
+                MetricKeyValue(
+                    label = "CPU",
+                    value = dashboard.cpuPercent?.let { "${it.toInt()}%" } ?: "—",
+                    modifier = Modifier.weight(1f),
+                )
+
+                MetricKeyValue(
+                    label = "Uptime",
+                    value = formatUptimeSeconds(dashboard.uptimeSeconds),
+                    modifier = Modifier.weight(1f),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenDevices),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.Devices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "${dashboard.connectedCount}",
+                            style = MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Router Switcher Modal Sheet
+    if (showProfileSwitcher) {
+        ModalBottomSheet(onDismissRequest = { showProfileSwitcher = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Saved Routers", style = MaterialTheme.typography.titleLarge)
+                profiles.forEach { profile ->
+                    val isSelected = profile.id == activeProfile?.id
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                showProfileSwitcher = false
+                                onSelectProfile(profile.id)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Router, contentDescription = null)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(profile.name, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${profile.model.displayName} · ${profile.host}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Active")
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                FilledTonalButton(
+                    onClick = {
+                        showProfileSwitcher = false
+                        onOpenAddRouter()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Another Router")
+                }
+            }
+        }
+    }
+
+    // Quick Wi-Fi & QR Sheet
+    if (showWifiSheet) {
+        QuickWifiQrSheet(
+            wifiState = wifiState,
+            busy = busyAction,
+            onToggleBand = onToggleWifiBand,
+            onDismiss = { showWifiSheet = false },
+        )
+    }
+
+    // Quick Ping Sheet
+    if (showQuickPingSheet) {
+        val pingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            sheetState = pingSheetState,
+            onDismissRequest = {
+                onStopPing()
+                showQuickPingSheet = false
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Quick Ping · ${diagnostics.targetHost}", style = MaterialTheme.typography.titleLarge)
+                    if (diagnostics.running) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                diagnostics.summary?.let { s ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        s.avgMs?.let { PillBadge("Avg ${String.format("%.1f", it)} ms") }
+                        PillBadge("${s.lossPercent}% loss")
+                        PillBadge("${s.received}/${s.transmitted} rx")
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = diagnostics.errorMessage ?: diagnostics.rawOutput.ifBlank { "Starting ping..." },
+                        style = MonospaceOutputStyle,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(
+                        onClick = {
+                            showQuickPingSheet = false
+                            onOpenFullPingTrace()
+                        },
+                    ) {
+                        Text("Open Full Ping & Trace")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onRunQuickPing("8.8.8.8") }) {
+                            Text("Re-run")
+                        }
+                        Button(
+                            onClick = {
+                                onStopPing()
+                                showQuickPingSheet = false
+                            },
+                        ) {
+                            Text("Close")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showRebootConfirm) {
+        RebootConfirmDialog(
+            routerName = activeProfile?.name ?: "Router",
+            onConfirm = {
+                showRebootConfirm = false
+                onReboot()
+            },
+            onDismiss = { showRebootConfirm = false },
+        )
+    }
+}
+
+@Composable
+private fun QuickActionTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    active: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val container = if (active) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val content = if (active) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = container,
+        contentColor = content,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = content.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuickWifiQrSheet(
+    wifiState: WifiState,
+    busy: Boolean,
+    onToggleBand: (WifiBandConfig, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var show5gQr by remember { mutableStateOf(true) }
+    val selectedBand = if (show5gQr) wifiState.band5 ?: wifiState.band24 else wifiState.band24 ?: wifiState.band5
+    val wifiSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        sheetState = wifiSheetState,
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Wi-Fi & Share QR", style = MaterialTheme.typography.titleLarge)
+
+            if (wifiState.band5 == null && wifiState.band24 == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                wifiState.band5?.let { band ->
+                    WifiQuickToggleRow(
+                        label = "5 GHz · ${band.ssid}",
+                        enabled = band.enabled,
+                        busy = busy,
+                        onCheckedChange = { onToggleBand(band, it) },
+                    )
+                }
+                wifiState.band24?.let { band ->
+                    WifiQuickToggleRow(
+                        label = "2.4 GHz · ${band.ssid}",
+                        enabled = band.enabled,
+                        busy = busy,
+                        onCheckedChange = { onToggleBand(band, it) },
+                    )
+                }
+
+                if (wifiState.band5 != null && wifiState.band24 != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = show5gQr,
+                            onClick = { show5gQr = true },
+                            label = { Text("5 GHz QR") },
+                        )
+                        FilterChip(
+                            selected = !show5gQr,
+                            onClick = { show5gQr = false },
+                            label = { Text("2.4 GHz QR") },
+                        )
+                    }
+                }
+
+                selectedBand?.let { band ->
+                    val qrBitmap = remember(band.ssid, band.password, band.authType) {
+                        generateQrImageBitmap(WifiQrFormatter.format(band), sizePx = 420)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (qrBitmap != null) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = Color.White) {
+                                    Image(
+                                        bitmap = qrBitmap,
+                                        contentDescription = "Wi-Fi QR Code",
+                                        modifier = Modifier.size(180.dp).padding(10.dp),
+                                    )
+                                }
+                            }
+                            Text(band.ssid, style = MaterialTheme.typography.titleMedium)
+                            if (band.password.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { clipboard.setText(AnnotatedString(band.password)) },
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy Password")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WifiQuickToggleRow(
+    label: String,
+    enabled: Boolean,
+    busy: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onCheckedChange,
+                enabled = !busy,
+            )
+        }
+    }
+}
+
+private fun statusDotColor(status: ConnectionStatus): Color = when (status) {
+    ConnectionStatus.CONNECTED -> Color(0xFF22C55E)
+    ConnectionStatus.CONNECTING -> Color(0xFFF59E0B)
+    ConnectionStatus.NEEDS_SETUP -> Color(0xFF94A3B8)
+    ConnectionStatus.AUTH_ERROR,
+    ConnectionStatus.LOCKOUT_COOLDOWN,
+    ConnectionStatus.MISMATCH_BLOCKED,
+    ConnectionStatus.OFFLINE,
+    -> Color(0xFFEF4444)
+}
