@@ -271,7 +271,12 @@ final class CellDeckStore: ObservableObject {
         onboarding.saveError = nil
 
         Task {
-            let probe = onboarding.probeResult ?? (try? await bridge.probeHost(host: host))?.probe
+            let probe: RouterProbeResult?
+            if let existing = onboarding.probeResult {
+                probe = existing
+            } else {
+                probe = (try? await bridge.probeHost(host: host))?.probe
+            }
             let model = probe?.model ?? .genericZlt
             let trimmedName = onboarding.nameInput.trimmingCharacters(in: .whitespacesAndNewlines)
             let finalName = trimmedName.isEmpty ? (probe.map { suggestedName($0) } ?? "Router (\(host))") : trimmedName
