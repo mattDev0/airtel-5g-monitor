@@ -61,10 +61,11 @@ jobs:
 
           mkdir -p build_ios/Payload
           cp -R build_ios/CellDeck.xcarchive/Products/Applications/CellDeck.app build_ios/Payload/
-          cd build_ios && zip -qry CellDeck-1.0.0.ipa Payload
+          VERSION=$(grep -o 'MARKETING_VERSION: "[^"]*"' iosApp/project.yml | cut -d'"' -f2)
+          cd build_ios && zip -qry "CellDeck-${VERSION}.ipa" Payload
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: CellDeck-ios-unsigned
-          path: build_ios/CellDeck-1.0.0.ipa
+          path: build_ios/CellDeck-*.ipa
