@@ -90,9 +90,9 @@ class CellDeckViewModel(app: Application) : AndroidViewModel(app) {
     fun onForegroundChanged(active: Boolean) {
         if (active) {
             gatewayMonitor.refreshNow()
-            if (repository.activeProfile.value != null) {
-                repository.startPolling(3_000L)
-            }
+            // onStart runs before the saved profile finishes loading, so start the loop
+            // unconditionally; it skips ticks while no profile is active.
+            repository.startPolling(3_000L)
         } else {
             repository.stopPolling()
         }

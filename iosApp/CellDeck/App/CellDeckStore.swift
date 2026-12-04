@@ -205,9 +205,8 @@ final class CellDeckStore: ObservableObject {
 
     func setActive(_ active: Bool) {
         if active {
-            if activeProfile != nil {
-                bridge.startPolling(intervalMs: 3000)
-            }
+            // The poll loop skips ticks while no profile is active, so start it unconditionally.
+            bridge.startPolling(intervalMs: 3000)
         } else {
             bridge.stopPolling()
         }

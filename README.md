@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.0.0)</strong></a>
+  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.0.1)</strong></a>
 </p>
 
 ## Screenshots
@@ -43,10 +43,10 @@ Auto-detects ZLT CGI routers on the local gateway (`192.168.0.1` or current Wi-F
 
 ## Download & Install
 
-Grab the binaries from the [v1.0.0 release](https://github.com/mattDev0/celldeck/releases/latest):
+Grab the binaries from the [v1.0.1 release](https://github.com/mattDev0/celldeck/releases/latest):
 
-- **Android (`CellDeck-1.0.0.apk`):** Requires Android 8.0+ (API 26+). Download and install directly.
-- **iOS (`CellDeck-1.0.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
+- **Android (`CellDeck-1.0.1.apk`):** Requires Android 8.0+ (API 26+). Download and install directly.
+- **iOS (`CellDeck-1.0.1.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
 
 ## Project Structure & Build
 
